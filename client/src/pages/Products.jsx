@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
 import api from '../services/api';
 import { toast } from 'react-hot-toast';
 import { 
@@ -9,6 +10,7 @@ import {
 } from 'react-icons/fi';
 
 const Products = () => {
+  const { t } = useTranslation();
   const [products, setProducts] = useState([]);
   const [categories, setCategories] = useState([]);
   const [selectedCategory, setSelectedCategory] = useState('All');
@@ -87,10 +89,10 @@ const Products = () => {
             <div className="p-2.5 bg-indigo-50 text-indigo-600 rounded-xl">
               <FiPackage className="h-6 w-6" />
             </div>
-            Finished Products Catalogue & Costing
+            {t('products.title', 'Finished Products Catalogue & Costing')}
           </h1>
           <p className="text-sm text-gray-500 mt-1">
-            Multi-level BOM costing, packaging hierarchies, wastage formulas, and dynamic recommended selling prices
+            {t('products.subtitle', 'Multi-level BOM costing, packaging hierarchies, wastage formulas, and dynamic recommended selling prices')}
           </p>
         </div>
 
@@ -106,7 +108,7 @@ const Products = () => {
             to="/products/add"
             className="inline-flex items-center px-4 py-2.5 bg-primary-600 hover:bg-primary-700 text-white rounded-xl text-sm font-semibold shadow-sm transition-colors"
           >
-            <FiPlus className="mr-2 h-4 w-4" /> Add Finished Product
+            <FiPlus className="mr-2 h-4 w-4" /> {t('products.add', 'Add Finished Product')}
           </Link>
         </div>
       </div>
@@ -120,7 +122,7 @@ const Products = () => {
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search products by SKU, name, or description..."
+            placeholder={t('products.searchPlaceholder', 'Search products by SKU, name, or description...')}
             className="w-full pl-10 pr-4 py-2 bg-gray-50 border border-gray-300 rounded-xl text-sm focus:bg-white focus:ring-2 focus:ring-primary-500 focus:border-transparent"
           />
         </form>
@@ -184,15 +186,15 @@ const Products = () => {
           <table className="w-full text-left text-sm">
             <thead className="bg-gray-50 text-gray-600 font-semibold border-b border-gray-200">
               <tr>
-                <th className="py-3.5 px-4">Product Info</th>
-                <th className="py-3.5 px-4">Category</th>
-                <th className="py-3.5 px-4 text-center">BOM Components</th>
-                <th className="py-3.5 px-4 text-right">Mfg Cost</th>
-                <th className="py-3.5 px-4 text-right">Cost Movement</th>
-                <th className="py-3.5 px-4 text-right">Recommended Price</th>
-                <th className="py-3.5 px-4 text-right">Actual Selling Price</th>
-                <th className="py-3.5 px-4 text-right">Profit / Margin</th>
-                <th className="py-3.5 px-4 text-center">Actions</th>
+                <th className="py-3.5 px-4">{t('products.productInfo', 'Product Info')}</th>
+                <th className="py-3.5 px-4">{t('products.category', 'Category')}</th>
+                <th className="py-3.5 px-4 text-center">{t('products.bomComponents', 'BOM Components')}</th>
+                <th className="py-3.5 px-4 text-right">{t('products.mfgCost', 'Mfg Cost')}</th>
+                <th className="py-3.5 px-4 text-right">{t('products.costMovement', 'Cost Movement')}</th>
+                <th className="py-3.5 px-4 text-right">{t('products.recommendedPrice', 'Recommended Price')}</th>
+                <th className="py-3.5 px-4 text-right">{t('products.actualSellingPrice', 'Actual Selling Price')}</th>
+                <th className="py-3.5 px-4 text-right">{t('products.profitMargin', 'Profit / Margin')}</th>
+                <th className="py-3.5 px-4 text-center">{t('common.actions', 'Actions')}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100">

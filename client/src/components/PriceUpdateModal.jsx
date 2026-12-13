@@ -1,9 +1,12 @@
 import React, { useState, useEffect } from 'react';
+import { useTranslation } from 'react-i18next';
+// removed original React import, { useState, useEffect } from 'react';
 import api from '../services/api';
 import { toast } from 'react-hot-toast';
 import { FiAlertTriangle, FiCheckCircle, FiTrendingUp, FiTrendingDown, FiX, FiRefreshCw } from 'react-icons/fi';
 
 const PriceUpdateModal = ({ material, isOpen, onClose, onUpdated }) => {
+  const { t } = useTranslation();
   const [newPrice, setNewPrice] = useState('');
   const [reason, setReason] = useState('');
   const [preview, setPreview] = useState(null);
@@ -194,7 +197,7 @@ const PriceUpdateModal = ({ material, isOpen, onClose, onUpdated }) => {
               <table className="w-full text-left text-xs">
                 <thead className="bg-gray-100 text-gray-600 font-semibold sticky top-0">
                   <tr>
-                    <th className="py-2 px-3">Product</th>
+                    <th className="py-2 px-3">{t('sales.product', 'Product')}</th>
                     <th className="py-2 px-3 text-right">Old Cost</th>
                     <th className="py-2 px-3 text-right">New Cost</th>
                     <th className="py-2 px-3 text-right">Cost Diff</th>

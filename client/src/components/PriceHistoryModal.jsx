@@ -1,9 +1,12 @@
 import React, { useState, useEffect } from 'react';
+import { useTranslation } from 'react-i18next';
+// removed original React import, { useState, useEffect } from 'react';
 import api from '../services/api';
 import { FiTrendingUp, FiX, FiCalendar, FiArrowUpRight, FiArrowDownRight } from 'react-icons/fi';
 import { ResponsiveContainer, LineChart, Line, XAxis, YAxis, Tooltip, CartesianGrid, Legend } from 'recharts';
 
 const PriceHistoryModal = ({ isOpen, onClose, material }) => {
+  const { t } = useTranslation();
   const [history, setHistory] = useState([]);
   const [loading, setLoading] = useState(true);
 
@@ -79,7 +82,7 @@ const PriceHistoryModal = ({ isOpen, onClose, material }) => {
           <table className="w-full text-left text-xs">
             <thead className="bg-gray-100 text-gray-600 font-semibold sticky top-0">
               <tr>
-                <th className="py-2.5 px-3">Date</th>
+                <th className="py-2.5 px-3">{t('sales.date', 'Date')}</th>
                 <th className="py-2.5 px-3 text-right">Previous Price</th>
                 <th className="py-2.5 px-3 text-right">New Price</th>
                 <th className="py-2.5 px-3 text-right">Difference</th>

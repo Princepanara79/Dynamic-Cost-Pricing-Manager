@@ -1,4 +1,6 @@
 import React, { useState, useEffect } from 'react';
+import { useTranslation } from 'react-i18next';
+// removed original React import, { useState, useEffect } from 'react';
 import { useNavigate, useParams, Link } from 'react-router-dom';
 import api from '../services/api';
 import { toast } from 'react-hot-toast';
@@ -15,6 +17,7 @@ const UNIT_CONVERSIONS = {
 
 // Client-side quick calculation helper for instantaneous typing preview
 const calculateLineCost = (quantity, usageUnit, materialRate, materialUnit) => {
+  const { t } = useTranslation();
   const q = Number(quantity) || 0;
   const r = Number(materialRate) || 0;
   if (q <= 0 || r <= 0) return 0;
@@ -292,7 +295,7 @@ const ComponentForm = () => {
               <thead className="bg-gray-50 text-gray-600 font-semibold border-b border-gray-200">
                 <tr>
                   <th className="py-3 px-4 w-5/12">Raw Material</th>
-                  <th className="py-3 px-4 w-2/12">Quantity</th>
+                  <th className="py-3 px-4 w-2/12">{t('sales.quantity', 'Quantity')}</th>
                   <th className="py-3 px-4 w-2/12">Usage Unit</th>
                   <th className="py-3 px-4 w-2/12 text-right">Current Rate</th>
                   <th className="py-3 px-4 w-2/12 text-right">Cost (₹)</th>

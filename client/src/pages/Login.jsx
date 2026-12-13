@@ -1,9 +1,11 @@
 import React, { useState, useContext, useEffect } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
 import { AuthContext } from '../context/AuthContext';
 import { FiLock, FiPackage, FiCheck, FiArrowRight, FiShield, FiUserPlus, FiUser } from 'react-icons/fi';
 
 const Login = () => {
+  const { t } = useTranslation();
   const [isLoginMode, setIsLoginMode] = useState(true);
   
   // Form state
@@ -61,10 +63,10 @@ const Login = () => {
           </div>
         </div>
         <h1 className="mt-4 text-center text-2xl font-black text-white tracking-tight">
-          Dynamic Manufacturing Cost & Pricing Manager
+          {t('login.title', 'Dynamic Manufacturing Cost & Pricing Manager')}
         </h1>
         <p className="mt-1.5 text-center text-xs font-medium text-slate-400">
-          Automated multi-level BOM costing, price propagation & enterprise margin control
+          {t('login.subtitle', 'Automated multi-level BOM costing, price propagation & enterprise margin control')}
         </p>
       </div>
 
@@ -78,14 +80,14 @@ const Login = () => {
               onClick={() => setIsLoginMode(true)}
               className={`flex-1 py-2 text-sm font-bold rounded-lg transition-all ${isLoginMode ? 'bg-primary-600 text-white shadow-lg shadow-primary-900/50' : 'text-slate-400 hover:text-slate-200'}`}
             >
-              Sign In
+              {t('login.signIn', 'Sign In')}
             </button>
             <button
               type="button"
               onClick={() => setIsLoginMode(false)}
               className={`flex-1 py-2 text-sm font-bold rounded-lg transition-all ${!isLoginMode ? 'bg-primary-600 text-white shadow-lg shadow-primary-900/50' : 'text-slate-400 hover:text-slate-200'}`}
             >
-              Create Account
+              {t('login.createAccount', 'Create Account')}
             </button>
           </div>
 
@@ -123,7 +125,7 @@ const Login = () => {
 
             <div>
               <label className="block text-xs font-bold uppercase tracking-wider text-slate-300 mb-1.5">
-                Work Email Address
+                {t('login.email', 'Work Email Address')}
               </label>
               <input
                 type="email"
@@ -137,7 +139,7 @@ const Login = () => {
 
             <div>
               <label className="block text-xs font-bold uppercase tracking-wider text-slate-300 mb-1.5">
-                Password
+                {t('login.password', 'Password')}
               </label>
               <input
                 type="password"
@@ -185,10 +187,10 @@ const Login = () => {
               className="w-full flex items-center justify-center py-3 px-4 border border-transparent rounded-xl shadow-lg shadow-primary-600/30 text-sm font-bold text-white bg-primary-600 hover:bg-primary-500 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary-500 disabled:opacity-50 transition-colors"
             >
               {isSubmitting 
-                ? 'Processing...' 
+                ? t('login.processing', 'Processing...') 
                 : isLoginMode 
-                  ? <><FiLock className="mr-2 h-4 w-4" /> Sign In</> 
-                  : <><FiUserPlus className="mr-2 h-4 w-4" /> Create Account</>
+                  ? <><FiLock className="mr-2 h-4 w-4" /> {t('login.signIn', 'Sign In')}</> 
+                  : <><FiUserPlus className="mr-2 h-4 w-4" /> {t('login.createAccount', 'Create Account')}</>
               }
             </button>
           </form>

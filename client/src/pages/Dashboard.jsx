@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
 import api from '../services/api';
 import { 
   FiBox, FiTool, FiPackage, FiUsers, 
@@ -14,6 +15,7 @@ import {
 import { toast } from 'react-hot-toast';
 
 const Dashboard = () => {
+  const { t } = useTranslation();
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
 
@@ -55,21 +57,21 @@ const Dashboard = () => {
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 bg-white p-6 rounded-xl border border-gray-200 shadow-sm">
         <div>
-          <h1 className="text-2xl font-bold text-gray-900">Manufacturing Cost & Pricing Operations</h1>
-          <p className="text-sm text-gray-500 mt-1">Real-time raw material price propagation, BOM rollups, and profit margins</p>
+          <h1 className="text-2xl font-bold text-gray-900">{t('dashboard.title', 'Manufacturing Cost & Pricing Operations')}</h1>
+          <p className="text-sm text-gray-500 mt-1">{t('dashboard.subtitle', 'Real-time raw material price propagation, BOM rollups, and profit margins')}</p>
         </div>
         <div className="flex items-center gap-3">
           <button 
             onClick={fetchDashboard}
             className="inline-flex items-center px-3.5 py-2 border border-gray-300 rounded-lg text-sm font-medium text-gray-700 bg-white hover:bg-gray-50 transition-colors"
           >
-            <FiRefreshCw className="mr-2 h-4 w-4" /> Refresh
+            <FiRefreshCw className="mr-2 h-4 w-4" /> {t('common.refresh', 'Refresh')}
           </button>
           <Link
             to="/what-if"
             className="inline-flex items-center px-4 py-2 border border-transparent rounded-lg shadow-sm text-sm font-medium text-white bg-primary-600 hover:bg-primary-700 transition-colors"
           >
-            <FiSliders className="mr-2 h-4 w-4" /> What-If Simulator
+            <FiSliders className="mr-2 h-4 w-4" /> {t('navigation.whatIfSimulator', 'What-If Simulator')}
           </Link>
         </div>
       </div>
@@ -79,41 +81,41 @@ const Dashboard = () => {
         {/* Total Products */}
         <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-sm">
           <div className="flex items-center justify-between text-gray-500 mb-2">
-            <span className="text-xs font-semibold uppercase tracking-wider">Total Products</span>
+            <span className="text-xs font-semibold uppercase tracking-wider">{t('dashboard.totalProducts', 'Total Products')}</span>
             <div className="p-2 bg-indigo-50 text-indigo-600 rounded-lg"><FiPackage className="h-4 w-4" /></div>
           </div>
           <div className="text-2xl font-bold text-gray-900">{kpis.totalProducts || 0}</div>
-          <Link to="/products" className="text-xs text-primary-600 hover:underline mt-1 inline-block font-medium">View all products →</Link>
+          <Link to="/products" className="text-xs text-primary-600 hover:underline mt-1 inline-block font-medium">{t('dashboard.viewAllProducts', 'View all products →')}</Link>
         </div>
 
         {/* Total Components */}
         <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-sm">
           <div className="flex items-center justify-between text-gray-500 mb-2">
-            <span className="text-xs font-semibold uppercase tracking-wider">Components</span>
+            <span className="text-xs font-semibold uppercase tracking-wider">{t('dashboard.components', 'Components')}</span>
             <div className="p-2 bg-blue-50 text-blue-600 rounded-lg"><FiTool className="h-4 w-4" /></div>
           </div>
           <div className="text-2xl font-bold text-gray-900">{kpis.totalComponents || 0}</div>
-          <Link to="/components" className="text-xs text-primary-600 hover:underline mt-1 inline-block font-medium">View BOMs →</Link>
+          <Link to="/components" className="text-xs text-primary-600 hover:underline mt-1 inline-block font-medium">{t('dashboard.viewBOMs', 'View BOMs →')}</Link>
         </div>
 
         {/* Total Raw Materials */}
         <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-sm">
           <div className="flex items-center justify-between text-gray-500 mb-2">
-            <span className="text-xs font-semibold uppercase tracking-wider">Raw Materials</span>
+            <span className="text-xs font-semibold uppercase tracking-wider">{t('dashboard.totalRawMaterials', 'Raw Materials')}</span>
             <div className="p-2 bg-amber-50 text-amber-600 rounded-lg"><FiBox className="h-4 w-4" /></div>
           </div>
           <div className="text-2xl font-bold text-gray-900">{kpis.totalRawMaterials || 0}</div>
-          <Link to="/raw-materials" className="text-xs text-primary-600 hover:underline mt-1 inline-block font-medium">Manage rates →</Link>
+          <Link to="/raw-materials" className="text-xs text-primary-600 hover:underline mt-1 inline-block font-medium">{t('dashboard.manageRates', 'Manage rates →')}</Link>
         </div>
 
         {/* Total Clients */}
         <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-sm">
           <div className="flex items-center justify-between text-gray-500 mb-2">
-            <span className="text-xs font-semibold uppercase tracking-wider">Clients</span>
+            <span className="text-xs font-semibold uppercase tracking-wider">{t('dashboard.totalClients', 'Clients')}</span>
             <div className="p-2 bg-emerald-50 text-emerald-600 rounded-lg"><FiUsers className="h-4 w-4" /></div>
           </div>
           <div className="text-2xl font-bold text-gray-900">{kpis.totalClients || 0}</div>
-          <Link to="/clients" className="text-xs text-primary-600 hover:underline mt-1 inline-block font-medium">Client pricing →</Link>
+          <Link to="/clients" className="text-xs text-primary-600 hover:underline mt-1 inline-block font-medium">{t('dashboard.clientPricing', 'Client pricing →')}</Link>
         </div>
 
         {/* Cost Increase Products */}
@@ -273,7 +275,7 @@ const Dashboard = () => {
             <table className="w-full text-left text-sm">
               <thead className="bg-gray-50 text-gray-600 font-semibold border-b border-gray-200">
                 <tr>
-                  <th className="py-3 px-4">Product</th>
+                  <th className="py-3 px-4">{t('sales.product', 'Product')}</th>
                   <th className="py-3 px-4 text-right">Old Cost</th>
                   <th className="py-3 px-4 text-right">New Cost</th>
                   <th className="py-3 px-4 text-right">Cost Diff</th>
@@ -349,7 +351,7 @@ const Dashboard = () => {
               <thead className="bg-gray-50 text-gray-600 font-semibold border-b border-gray-200">
                 <tr>
                   <th className="py-3 px-4">Material</th>
-                  <th className="py-3 px-4">Category</th>
+                  <th className="py-3 px-4">{t('common.category', 'Category')}</th>
                   <th className="py-3 px-4 text-right">Old Price</th>
                   <th className="py-3 px-4 text-right">New Price</th>
                   <th className="py-3 px-4 text-right">Change</th>

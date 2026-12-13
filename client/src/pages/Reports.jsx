@@ -1,4 +1,6 @@
 import React, { useState, useEffect } from 'react';
+import { useTranslation } from 'react-i18next';
+// removed original React import, { useState, useEffect } from 'react';
 import api from '../services/api';
 import { toast } from 'react-hot-toast';
 import { 
@@ -7,6 +9,7 @@ import {
 } from 'react-icons/fi';
 
 const Reports = () => {
+  const { t } = useTranslation();
   const [activeTab, setActiveTab] = useState('product-cost');
   const [data, setData] = useState([]);
   const [search, setSearch] = useState('');
@@ -132,7 +135,7 @@ const Reports = () => {
                   <tr>
                     <th className="py-3 px-3">SKU</th>
                     <th className="py-3 px-3">Product Name</th>
-                    <th className="py-3 px-3">Category</th>
+                    <th className="py-3 px-3">{t('common.category', 'Category')}</th>
                     <th className="py-3 px-3 text-right">Material (₹)</th>
                     <th className="py-3 px-3 text-right">Labour (₹)</th>
                     <th className="py-3 px-3 text-right">Machine (₹)</th>
@@ -172,7 +175,7 @@ const Reports = () => {
                 <thead className="bg-gray-50 text-gray-600 font-semibold border-b border-gray-200">
                   <tr>
                     <th className="py-3 px-3">Raw Material</th>
-                    <th className="py-3 px-3">Category</th>
+                    <th className="py-3 px-3">{t('common.category', 'Category')}</th>
                     <th className="py-3 px-3">Unit</th>
                     <th className="py-3 px-3 text-right">Old Rate (₹)</th>
                     <th className="py-3 px-3 text-right">Current Rate (₹)</th>

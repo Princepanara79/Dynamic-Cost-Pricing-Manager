@@ -1,4 +1,6 @@
 import React, { useState, useEffect } from 'react';
+import { useTranslation } from 'react-i18next';
+// removed original React import, { useState, useEffect } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import api from '../services/api';
 import { toast } from 'react-hot-toast';
@@ -9,6 +11,7 @@ import {
 } from 'react-icons/fi';
 
 const ProductCosting = () => {
+  const { t } = useTranslation();
   const { id } = useParams();
   const navigate = useNavigate();
   const [productsList, setProductsList] = useState([]);
@@ -246,8 +249,8 @@ const ProductCosting = () => {
                               <thead className="bg-gray-100 text-gray-600 font-semibold">
                                 <tr>
                                   <th className="py-2.5 px-3">Raw Material</th>
-                                  <th className="py-2.5 px-3">Category</th>
-                                  <th className="py-2.5 px-3">Quantity</th>
+                                  <th className="py-2.5 px-3">{t('common.category', 'Category')}</th>
+                                  <th className="py-2.5 px-3">{t('sales.quantity', 'Quantity')}</th>
                                   <th className="py-2.5 px-3 text-right">Base Supplier Rate</th>
                                   <th className="py-2.5 px-3 text-right">Component Line Cost</th>
                                   <th className="py-2.5 px-3 text-right">Extended for Product</th>

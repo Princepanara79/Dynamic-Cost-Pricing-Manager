@@ -1,4 +1,6 @@
 import React, { useState, useEffect } from 'react';
+import { useTranslation } from 'react-i18next';
+// removed original React import, { useState, useEffect } from 'react';
 import { useNavigate, useParams, Link } from 'react-router-dom';
 import api from '../services/api';
 import { toast } from 'react-hot-toast';
@@ -17,6 +19,7 @@ const STEPS = [
 ];
 
 const ProductForm = () => {
+  const { t } = useTranslation();
   const { id } = useParams();
   const isEdit = Boolean(id);
   const navigate = useNavigate();
@@ -456,7 +459,7 @@ const ProductForm = () => {
                 <thead className="bg-gray-50 text-gray-600 font-semibold border-b border-gray-200">
                   <tr>
                     <th className="py-3 px-4 w-6/12">Component Sub-Assembly</th>
-                    <th className="py-3 px-4 w-2/12">Quantity</th>
+                    <th className="py-3 px-4 w-2/12">{t('sales.quantity', 'Quantity')}</th>
                     <th className="py-3 px-4 w-2/12 text-right">Unit BOM Cost</th>
                     <th className="py-3 px-4 w-2/12 text-right">Extended Cost (₹)</th>
                     <th className="py-3 px-2 w-12 text-center"></th>

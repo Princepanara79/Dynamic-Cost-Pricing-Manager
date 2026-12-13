@@ -1,4 +1,6 @@
 import React, { useState, useEffect } from 'react';
+import { useTranslation } from 'react-i18next';
+// removed original React import, { useState, useEffect } from 'react';
 import api from '../services/api';
 import { toast } from 'react-hot-toast';
 import { 
@@ -7,6 +9,7 @@ import {
 } from 'react-icons/fi';
 
 const Settings = () => {
+  const { t } = useTranslation();
   const [activeTab, setActiveTab] = useState('general');
   const [settings, setSettings] = useState({
     company_name: '',
@@ -279,7 +282,7 @@ const Settings = () => {
               <thead className="bg-gray-50 text-gray-600 font-semibold border-b border-gray-200 text-xs">
                 <tr>
                   <th className="py-3 px-4">User</th>
-                  <th className="py-3 px-4">Email</th>
+                  <th className="py-3 px-4">{t('clients.email', 'Email')}</th>
                   <th className="py-3 px-4">Role Permission</th>
                   <th className="py-3 px-4">Status</th>
                   <th className="py-3 px-4 text-right">Created Date</th>

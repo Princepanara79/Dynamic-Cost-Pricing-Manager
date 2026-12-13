@@ -3,8 +3,11 @@ import { Outlet } from 'react-router-dom';
 import Sidebar from '../components/Sidebar';
 import { AuthContext } from '../context/AuthContext';
 import { FiMenu, FiLogOut, FiUser } from 'react-icons/fi';
+import { useTranslation } from 'react-i18next';
+import LanguageSelector from '../components/LanguageSelector';
 
 const AppLayout = () => {
+  const { t } = useTranslation();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const { user, logout } = useContext(AuthContext);
   const [dropdownOpen, setDropdownOpen] = useState(false);
@@ -43,6 +46,9 @@ const AppLayout = () => {
           </div>
 
           <div className="flex items-center">
+            {/* Language Selector */}
+            <LanguageSelector />
+            
             {/* User Dropdown */}
             <div className="relative ml-3">
               <div>
@@ -66,7 +72,7 @@ const AppLayout = () => {
                     onClick={logout}
                     className="w-full text-left flex items-center px-4 py-2 text-sm text-gray-700 hover:bg-gray-100"
                   >
-                    <FiLogOut className="mr-2" /> Logout
+                    <FiLogOut className="mr-2" /> {t('header.logout', 'Logout')}
                   </button>
                 </div>
               )}

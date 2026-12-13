@@ -1,4 +1,6 @@
 import React, { useState, useEffect } from 'react';
+import { useTranslation } from 'react-i18next';
+// removed original React import, { useState, useEffect } from 'react';
 import api from '../services/api';
 import { toast } from 'react-hot-toast';
 import { 
@@ -8,6 +10,7 @@ import {
 import AddSaleModal from '../components/AddSaleModal';
 
 const Sales = () => {
+  const { t } = useTranslation();
   const [sales, setSales] = useState([]);
   const [clients, setClients] = useState([]);
   const [products, setProducts] = useState([]);
@@ -189,14 +192,14 @@ const Sales = () => {
           <table className="w-full text-left text-sm">
             <thead className="bg-gray-50 text-gray-600 font-semibold border-b border-gray-200">
               <tr>
-                <th className="py-3.5 px-4">Date</th>
+                <th className="py-3.5 px-4">{t('sales.date', 'Date')}</th>
                 <th className="py-3.5 px-4">Client Account</th>
                 <th className="py-3.5 px-4">Product Details</th>
                 <th className="py-3.5 px-4 text-center">Qty</th>
                 <th className="py-3.5 px-4 text-right">Selling Price</th>
                 <th className="py-3.5 px-4 text-right">Locked Cost @ Sale</th>
                 <th className="py-3.5 px-4 text-right">Gross Revenue</th>
-                <th className="py-3.5 px-4 text-right">Total Cost</th>
+                <th className="py-3.5 px-4 text-right">{t('components.totalCost', 'Total Cost')}</th>
                 <th className="py-3.5 px-4 text-right">Net Profit / Margin</th>
               </tr>
             </thead>

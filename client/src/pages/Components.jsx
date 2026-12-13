@@ -1,4 +1,6 @@
 import React, { useState, useEffect } from 'react';
+import { useTranslation } from 'react-i18next';
+// removed original React import, { useState, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import api from '../services/api';
 import { toast } from 'react-hot-toast';
@@ -8,6 +10,7 @@ import {
 } from 'react-icons/fi';
 
 const Components = () => {
+  const { t } = useTranslation();
   const [components, setComponents] = useState([]);
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState('active');
@@ -140,7 +143,7 @@ const Components = () => {
         ) : components.length === 0 ? (
           <div className="col-span-full py-16 text-center text-gray-500 bg-white rounded-2xl border border-gray-200 p-8">
             <FiTool className="h-10 w-10 text-gray-400 mx-auto mb-3" />
-            <h3 className="text-base font-bold text-gray-800">No components found</h3>
+            <h3 className="text-base font-bold text-gray-800">{t('empty.noComponents', 'No components found')}</h3>
             <p className="text-xs text-gray-500 mt-1 mb-4">Start by building your first component BOM using raw materials.</p>
             <Link to="/components/add" className="inline-flex items-center px-4 py-2 bg-primary-600 text-white rounded-xl text-sm font-semibold">
               <FiPlus className="mr-2" /> Create Component

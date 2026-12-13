@@ -5,8 +5,10 @@ import {
   FiUsers, FiDollarSign, FiPieChart, FiSettings,
   FiChevronDown, FiChevronRight, FiSliders, FiTrendingUp, FiActivity
 } from 'react-icons/fi';
+import { useTranslation } from 'react-i18next';
 
 const Sidebar = ({ onClose }) => {
+  const { t } = useTranslation();
   const location = useLocation();
   const [expandedMenus, setExpandedMenus] = useState({
     materials: true,
@@ -89,54 +91,54 @@ const Sidebar = ({ onClose }) => {
           <FiBox className="h-5 w-5 text-white" />
         </div>
         <div>
-          <span className="text-sm font-black tracking-tight block">Profit Manager</span>
-          <span className="text-[10px] text-slate-400 block font-medium">Dynamic Manufacturing ERP</span>
+          <span className="text-sm font-black tracking-tight block">{t('app.title', 'Profit Manager')}</span>
+          <span className="text-[10px] text-slate-400 block font-medium">{t('app.subtitle', 'Dynamic Manufacturing ERP')}</span>
         </div>
       </div>
 
       {/* Nav Links */}
       <div className="flex-1 overflow-y-auto py-4 px-3 space-y-4">
-        <NavItem to="/" icon={FiHome} label="Dashboard" exact />
-        <NavItem to="/what-if" icon={FiSliders} label="What-If Simulator" />
+        <NavItem to="/" icon={FiHome} label={t('navigation.dashboard', 'Dashboard')} exact />
+        <NavItem to="/what-if" icon={FiSliders} label={t('navigation.whatIfSimulator', 'What-If Simulator')} />
 
         <div className="border-t border-slate-100 pt-2 space-y-3">
-          <NavGroup id="materials" icon={FiBox} label="Raw Materials">
-            <SubNavItem to="/raw-materials" label="All Raw Materials" exact />
-            <SubNavItem to="/raw-materials/history" label="Price History" />
+          <NavGroup id="materials" icon={FiBox} label={t('navigation.rawMaterials', 'Raw Materials')}>
+            <SubNavItem to="/raw-materials" label={t('navigation.allRawMaterials', 'All Raw Materials')} exact />
+            <SubNavItem to="/raw-materials/history" label={t('navigation.priceHistory', 'Price History')} />
           </NavGroup>
 
-          <NavGroup id="components" icon={FiTool} label="Components">
-            <SubNavItem to="/components" label="All Components" exact />
-            <SubNavItem to="/components/add" label="Build Component BOM" />
+          <NavGroup id="components" icon={FiTool} label={t('navigation.components', 'Components')}>
+            <SubNavItem to="/components" label={t('navigation.allComponents', 'All Components')} exact />
+            <SubNavItem to="/components/add" label={t('navigation.buildComponentBOM', 'Build Component BOM')} />
           </NavGroup>
 
-          <NavGroup id="products" icon={FiPackage} label="Finished Products">
-            <SubNavItem to="/products" label="Products Catalogue" exact />
-            <SubNavItem to="/products/add" label="Add Finished Product" />
-            <SubNavItem to="/products/costing" label="Product Costing Tree" />
-            <SubNavItem to="/products/comparison" label="Cost Comparison" />
-            <SubNavItem to="/products/impact" label="Price Impact Analysis" />
+          <NavGroup id="products" icon={FiPackage} label={t('navigation.finishedProducts', 'Finished Products')}>
+            <SubNavItem to="/products" label={t('navigation.productsCatalogue', 'Products Catalogue')} exact />
+            <SubNavItem to="/products/add" label={t('navigation.addFinishedProduct', 'Add Finished Product')} />
+            <SubNavItem to="/products/costing" label={t('navigation.productCostingTree', 'Product Costing Tree')} />
+            <SubNavItem to="/products/comparison" label={t('navigation.costComparison', 'Cost Comparison')} />
+            <SubNavItem to="/products/impact" label={t('navigation.priceImpactAnalysis', 'Price Impact Analysis')} />
           </NavGroup>
 
-          <NavGroup id="clients" icon={FiUsers} label="Clients & Pricing">
-            <SubNavItem to="/clients" label="Client Accounts" exact />
-            <SubNavItem to="/clients/pricing" label="Client-Specific Pricing" />
-            <SubNavItem to="/clients/profit" label="Client Profit Analysis" />
+          <NavGroup id="clients" icon={FiUsers} label={t('navigation.clientsAndPricing', 'Clients & Pricing')}>
+            <SubNavItem to="/clients" label={t('navigation.clientAccounts', 'Client Accounts')} exact />
+            <SubNavItem to="/clients/pricing" label={t('navigation.clientSpecificPricing', 'Client-Specific Pricing')} />
+            <SubNavItem to="/clients/profit" label={t('navigation.clientProfitAnalysis', 'Client Profit Analysis')} />
           </NavGroup>
 
-          <NavGroup id="sales" icon={FiDollarSign} label="Sales Operations">
-            <SubNavItem to="/sales" label="Sales Ledger" exact />
+          <NavGroup id="sales" icon={FiDollarSign} label={t('navigation.salesOperations', 'Sales Operations')}>
+            <SubNavItem to="/sales" label={t('navigation.salesLedger', 'Sales Ledger')} exact />
           </NavGroup>
 
-          <NavGroup id="reports" icon={FiPieChart} label="Reports & Analytics">
-            <SubNavItem to="/reports/product-cost" label="Product Cost Report" />
-            <SubNavItem to="/reports/material-impact" label="Material Impact Report" />
-            <SubNavItem to="/reports/client-profit" label="Client Profit Report" />
+          <NavGroup id="reports" icon={FiPieChart} label={t('navigation.reportsAndAnalytics', 'Reports & Analytics')}>
+            <SubNavItem to="/reports/product-cost" label={t('navigation.productCostReport', 'Product Cost Report')} />
+            <SubNavItem to="/reports/material-impact" label={t('navigation.materialImpactReport', 'Material Impact Report')} />
+            <SubNavItem to="/reports/client-profit" label={t('navigation.clientProfitReport', 'Client Profit Report')} />
           </NavGroup>
         </div>
 
         <div className="border-t border-slate-100 pt-2">
-          <NavItem to="/settings" icon={FiSettings} label="System Settings" />
+          <NavItem to="/settings" icon={FiSettings} label={t('navigation.systemSettings', 'System Settings')} />
         </div>
       </div>
     </div>

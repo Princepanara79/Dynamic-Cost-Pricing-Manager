@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { useTranslation } from 'react-i18next';
 import api from '../services/api';
 import { toast } from 'react-hot-toast';
 import { 
@@ -11,6 +12,7 @@ import RawMaterialModal from '../components/RawMaterialModal';
 import PriceHistoryModal from '../components/PriceHistoryModal';
 
 const RawMaterials = () => {
+  const { t } = useTranslation();
   const [materials, setMaterials] = useState([]);
   const [categories, setCategories] = useState([]);
   const [selectedCategory, setSelectedCategory] = useState('All');
@@ -82,7 +84,7 @@ const RawMaterials = () => {
             <div className="p-2.5 bg-amber-50 text-amber-600 rounded-xl">
               <FiBox className="h-6 w-6" />
             </div>
-            Raw Materials & Supplier Pricing
+            {t('rawMaterials.title', 'Raw Materials & Supplier Pricing')}
           </h1>
           <p className="text-sm text-gray-500 mt-1">
             Manage base raw materials, monitor supplier price movements, and trigger automated BOM cost propagation
@@ -101,7 +103,7 @@ const RawMaterials = () => {
             onClick={() => setIsAddModalOpen(true)}
             className="inline-flex items-center px-4 py-2.5 bg-primary-600 hover:bg-primary-700 text-white rounded-xl text-sm font-semibold shadow-sm transition-colors"
           >
-            <FiPlus className="mr-2 h-4 w-4" /> Add Raw Material
+            <FiPlus className="mr-2 h-4 w-4" /> {t('rawMaterials.add', 'Add Raw Material')}
           </button>
         </div>
       </div>
@@ -157,15 +159,15 @@ const RawMaterials = () => {
           <table className="w-full text-left text-sm">
             <thead className="bg-gray-50 text-gray-600 font-semibold border-b border-gray-200">
               <tr>
-                <th className="py-3.5 px-4">Material Details</th>
-                <th className="py-3.5 px-4">Category</th>
-                <th className="py-3.5 px-4">Base Unit</th>
-                <th className="py-3.5 px-4 text-right">Current Price</th>
-                <th className="py-3.5 px-4 text-right">Previous Price</th>
-                <th className="py-3.5 px-4 text-right">Price Movement</th>
+                <th className="py-3.5 px-4">{t('rawMaterials.materialName', 'Material Details')}</th>
+                <th className="py-3.5 px-4">{t('common.category', 'Category')}</th>
+                <th className="py-3.5 px-4">{t('rawMaterials.unit', 'Base Unit')}</th>
+                <th className="py-3.5 px-4 text-right">{t('rawMaterials.currentPrice', 'Current Price')}</th>
+                <th className="py-3.5 px-4 text-right">{t('rawMaterials.previousPrice', 'Previous Price')}</th>
+                <th className="py-3.5 px-4 text-right">{t('rawMaterials.priceChange', 'Price Movement')}</th>
                 <th className="py-3.5 px-4 text-center">BOM Usage</th>
                 <th className="py-3.5 px-4 text-right">Last Revision</th>
-                <th className="py-3.5 px-4 text-center">Actions</th>
+                <th className="py-3.5 px-4 text-center">{t('common.actions', 'Actions')}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100">

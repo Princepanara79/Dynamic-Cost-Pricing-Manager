@@ -1,4 +1,6 @@
 import React, { useState, useEffect } from 'react';
+import { useTranslation } from 'react-i18next';
+// removed original React import, { useState, useEffect } from 'react';
 import { useSearchParams, Link } from 'react-router-dom';
 import api from '../services/api';
 import { toast } from 'react-hot-toast';
@@ -8,6 +10,7 @@ import {
 } from 'react-icons/fi';
 
 const ClientPricing = () => {
+  const { t } = useTranslation();
   const [searchParams] = useSearchParams();
   const initialClientId = searchParams.get('clientId') || '';
 
@@ -189,14 +192,14 @@ const ClientPricing = () => {
             <thead className="bg-gray-50 text-gray-600 font-semibold border-b border-gray-200">
               <tr>
                 <th className="py-3.5 px-4">Client Account</th>
-                <th className="py-3.5 px-4">Product</th>
+                <th className="py-3.5 px-4">{t('sales.product', 'Product')}</th>
                 <th className="py-3.5 px-4 text-right">Current Mfg Cost</th>
                 <th className="py-3.5 px-4 text-right">Standard Recommended</th>
                 <th className="py-3.5 px-4 text-right">Agreed Client Price</th>
                 <th className="py-3.5 px-4 text-right">Net Profit / Unit</th>
                 <th className="py-3.5 px-4 text-right">Markup (%)</th>
                 <th className="py-3.5 px-4 text-right">Profit Margin (%)</th>
-                <th className="py-3.5 px-4 text-center">Actions</th>
+                <th className="py-3.5 px-4 text-center">{t('common.actions', 'Actions')}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100">

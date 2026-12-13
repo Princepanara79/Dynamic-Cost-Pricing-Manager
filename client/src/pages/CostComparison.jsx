@@ -1,4 +1,6 @@
 import React, { useState, useEffect } from 'react';
+import { useTranslation } from 'react-i18next';
+// removed original React import, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import api from '../services/api';
 import { toast } from 'react-hot-toast';
@@ -8,6 +10,7 @@ import {
 } from 'react-icons/fi';
 
 const CostComparison = () => {
+  const { t } = useTranslation();
   const [items, setItems] = useState([]);
   const [filter, setFilter] = useState('all');
   const [loading, setLoading] = useState(true);
@@ -88,8 +91,8 @@ const CostComparison = () => {
           <table className="w-full text-left text-sm">
             <thead className="bg-gray-50 text-gray-600 font-semibold border-b border-gray-200">
               <tr>
-                <th className="py-3.5 px-4">Product Info</th>
-                <th className="py-3.5 px-4">Category</th>
+                <th className="py-3.5 px-4">{t('products.productInfo', 'Product Info')}</th>
+                <th className="py-3.5 px-4">{t('common.category', 'Category')}</th>
                 <th className="py-3.5 px-4 text-right">Previous Cost</th>
                 <th className="py-3.5 px-4 text-right">New Mfg Cost</th>
                 <th className="py-3.5 px-4 text-right">Cost Difference</th>
