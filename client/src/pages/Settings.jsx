@@ -23,7 +23,7 @@ const Settings = () => {
   const [saving, setSaving] = useState(false);
 
   // New user form state
-  const [newUser, setNewUser] = useState({ name: '', email: '', password: '', role: 'user' });
+  const [newUser, setNewUser] = useState({ name: '', email: '', password: '', role: 'manufacturer' });
   const [creatingUser, setCreatingUser] = useState(false);
 
   const fetchAll = async () => {
@@ -76,7 +76,7 @@ const Settings = () => {
       const res = await api.post('/settings/users', newUser);
       toast.success(`User '${res.data.name}' registered successfully!`);
       setUsers([res.data, ...users]);
-      setNewUser({ name: '', email: '', password: '', role: 'user' });
+      setNewUser({ name: '', email: '', password: '', role: 'manufacturer' });
     } catch (err) {
       console.error(err);
       toast.error(err.response?.data?.error || 'Failed to create user');
@@ -258,8 +258,8 @@ const Settings = () => {
                   onChange={(e) => setNewUser({ ...newUser, role: e.target.value })}
                   className="px-3 py-2 bg-gray-50 border border-gray-300 rounded-xl text-xs font-semibold"
                 >
-                  <option value="user">User (Estimator)</option>
-                  <option value="admin">Admin (Director)</option>
+                  <option value="manufacturer">Manufacturer (Estimator)</option>
+                  <option value="manufacturer_admin">Admin (Director)</option>
                 </select>
 
                 <button
@@ -295,7 +295,7 @@ const Settings = () => {
                     <td className="py-3 px-4 text-gray-600">{u.email}</td>
                     <td className="py-3 px-4">
                       <span className={`px-2.5 py-0.5 rounded-full text-xs font-bold uppercase ${
-                        u.role === 'admin' ? 'bg-purple-100 text-purple-800' : 'bg-blue-100 text-blue-800'
+                        u.role === 'manufacturer_admin' || u.role === 'admin' ? 'bg-purple-100 text-purple-800' : 'bg-blue-100 text-blue-800'
                       }`}>
                         {u.role}
                       </span>

@@ -1,15 +1,18 @@
 const prisma = require('../lib/prisma');
+const CostCalculationService = require('../lib/CostCalculationService');
 const { toDecimal } = require('../utils/decimalUtils');
+const { getTenantContext } = require('../middleware/auth');
+const { parsePositiveInt, parseDecimalInput } = require('../utils/validation');
 
 // GET /api/client-prices
 const getClientPrices = async (req, res, next) => {
   try {
     const { clientId, productId } = req.query;
-    const manufacturerId = req.user.manufacturerId;
+    const { manufacturerId } = getTenantContext(req);
 
     const where = { manufacturerId };
-    if (clientId) where.clientId = Number(clientId);
-    if (productId) where.productId = Number(productId);
+    if (clientId) where.clientId = parsePositiveInt(clientId, 'clientId');
+    if (productId) where.productId = parsePositiveInt(productId, 'productId');
 
     const prices = await prisma.clientProductPrice.findMany({
       where,
@@ -60,108 +63,110 @@ const getClientPrices = async (req, res, next) => {
 const upsertClientPrice = async (req, res, next) => {
   try {
     const { clientId, productId, sellingPrice } = req.body;
-    const manufacturerId = req.user.manufacturerId;
+    const { manufacturerId, userId } = getTenantContext(req);
 
-    if (!clientId || !productId || sellingPrice === undefined || isNaN(Number(sellingPrice))) {
-      return res.status(400).json({ error: 'Client ID, Product ID, and valid selling price are required' });
-    }
+    const parsedClientId = parsePositiveInt(clientId, 'clientId');
+    const parsedProductId = parsePositiveInt(productId, 'productId');
+    const price = parseDecimalInput(sellingPrice, 'sellingPrice', { required: true, min: 0 });
 
-    const price = toDecimal(sellingPrice);
-    if (price.isNegative()) {
-      return res.status(400).json({ error: 'Selling price cannot be negative' });
-    }
+    const { result, wasExisting } = await prisma.$transaction(async (tx) => {
+      await CostCalculationService.acquireTenantCostLock(tx, manufacturerId);
 
-    const product = await prisma.product.findFirst({ where: { id: Number(productId), manufacturerId } });
-    if (!product) {
-      return res.status(404).json({ error: 'Product not found' });
-    }
-
-    const client = await prisma.client.findFirst({ where: { id: Number(clientId), manufacturerId } });
-    if (!client) {
-      return res.status(404).json({ error: 'Client not found' });
-    }
-
-    const cost = toDecimal(product.manufacturingCost);
-    const profit = price.minus(cost);
-    const markup = cost.greaterThan(0) ? profit.dividedBy(cost).times(100) : toDecimal(0);
-    const margin = price.greaterThan(0) ? profit.dividedBy(price).times(100) : toDecimal(0);
-
-    const existing = await prisma.clientProductPrice.findFirst({
-      where: {
-        clientId_productId: {
-          clientId: Number(clientId),
-          productId: Number(productId)
-        },
-        manufacturerId
+      const product = await tx.product.findFirst({ where: { id: parsedProductId, manufacturerId } });
+      if (!product) {
+        const err = new Error('Product not found');
+        err.statusCode = 404;
+        throw err;
       }
-    });
 
-    let result;
-    if (existing) {
-      // Record price history
-      const oldPrice = toDecimal(existing.sellingPrice);
-      const diff = price.minus(oldPrice);
-      const changePct = oldPrice.greaterThan(0) ? diff.dividedBy(oldPrice).times(100) : toDecimal(0);
+      const client = await tx.client.findFirst({ where: { id: parsedClientId, manufacturerId } });
+      if (!client) {
+        const err = new Error('Client not found');
+        err.statusCode = 404;
+        throw err;
+      }
 
-      await prisma.clientPriceHistory.create({
-        data: {
-          manufacturerId,
-          clientId: Number(clientId),
-          productId: Number(productId),
-          previousPrice: oldPrice,
-          newPrice: price,
-          difference: diff,
-          changePct
+      const cost = toDecimal(product.manufacturingCost);
+      const profit = price.minus(cost);
+      const markup = cost.greaterThan(0) ? profit.dividedBy(cost).times(100) : toDecimal(0);
+      const margin = price.greaterThan(0) ? profit.dividedBy(price).times(100) : toDecimal(0);
+
+      const existing = await tx.clientProductPrice.findFirst({
+        where: {
+          clientId: parsedClientId,
+          productId: parsedProductId,
+          manufacturerId
         }
       });
 
-      result = await prisma.clientProductPrice.update({
-        where: { id: existing.id },
-        data: {
-          sellingPrice: price,
-          profit,
-          markup,
-          profitMargin: margin,
-          updatedAt: new Date()
-        },
-        include: { client: true, product: true }
-      });
-    } else {
-      result = await prisma.clientProductPrice.create({
+      let saved;
+      if (existing) {
+        const oldPrice = toDecimal(existing.sellingPrice);
+        const diff = price.minus(oldPrice);
+        const changePct = oldPrice.greaterThan(0) ? diff.dividedBy(oldPrice).times(100) : toDecimal(0);
+
+        await tx.clientPriceHistory.create({
+          data: {
+            manufacturerId,
+            clientId: parsedClientId,
+            productId: parsedProductId,
+            previousPrice: oldPrice,
+            newPrice: price,
+            difference: diff,
+            changePct
+          }
+        });
+
+        saved = await tx.clientProductPrice.update({
+          where: { id: existing.id },
+          data: {
+            sellingPrice: price,
+            profit,
+            markup,
+            profitMargin: margin,
+            updatedAt: new Date()
+          },
+          include: { client: true, product: true }
+        });
+      } else {
+        saved = await tx.clientProductPrice.create({
+          data: {
+            manufacturerId,
+            clientId: parsedClientId,
+            productId: parsedProductId,
+            sellingPrice: price,
+            profit,
+            markup,
+            profitMargin: margin
+          },
+          include: { client: true, product: true }
+        });
+      }
+
+      await tx.auditLog.create({
         data: {
           manufacturerId,
-          clientId: Number(clientId),
-          productId: Number(productId),
-          sellingPrice: price,
-          profit,
-          markup,
-          profitMargin: margin
-        },
-        include: { client: true, product: true }
+          userId,
+          action: existing ? 'UPDATE_CLIENT_PRICE' : 'CREATE_CLIENT_PRICE',
+          entity: 'ClientProductPrice',
+          entityId: saved.id,
+          details: `Set selling price for ${saved.product.name} to client ${saved.client.name} as ₹${price.toFixed(2)}`
+        }
       });
-    }
 
-    await prisma.auditLog.create({
-      data: {
-        manufacturerId,
-        userId: req.user?.id,
-        action: existing ? 'UPDATE_CLIENT_PRICE' : 'CREATE_CLIENT_PRICE',
-        entity: 'ClientProductPrice',
-        entityId: result.id,
-        details: `Set selling price for ${result.product.name} to client ${result.client.name} as ₹${price.toFixed(2)}`
-      }
+      return { result: saved, wasExisting: Boolean(existing) };
     });
 
-    res.status(200).json({
+    res.status(wasExisting ? 200 : 201).json({
       id: result.id,
       clientId: result.clientId,
       clientName: result.client.name,
       productId: result.productId,
       productName: result.product.name,
       sellingPrice: price.toNumber(),
-      profit: profit.toNumber(),
-      markup: markup.toNumber(),
-      profitMargin: margin.toNumber()
+      profit: toDecimal(result.profit).toNumber(),
+      markup: toDecimal(result.markup).toNumber(),
+      profitMargin: toDecimal(result.profitMargin).toNumber()
     });
   } catch (error) {
     next(error);
@@ -171,18 +176,18 @@ const upsertClientPrice = async (req, res, next) => {
 // DELETE /api/client-prices/:id
 const deleteClientPrice = async (req, res, next) => {
   try {
-    const { id } = req.params;
-    const manufacturerId = req.user.manufacturerId;
+    const id = parsePositiveInt(req.params.id, 'clientPriceId');
+    const { manufacturerId } = getTenantContext(req);
 
     const existing = await prisma.clientProductPrice.findFirst({
-      where: { id: Number(id), manufacturerId }
+      where: { id, manufacturerId }
     });
 
     if (!existing) {
       return res.status(404).json({ error: 'Client price not found' });
     }
 
-    await prisma.clientProductPrice.delete({ where: { id: Number(id) } });
+    await prisma.clientProductPrice.delete({ where: { id } });
     res.json({ message: 'Client price custom override removed' });
   } catch (error) {
     next(error);

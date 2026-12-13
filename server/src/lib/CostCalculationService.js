@@ -8,7 +8,8 @@ const {
   divide,
   calculatePercentageChange
 } = require('../utils/decimalUtils');
-const { calculateMaterialCost, convertToBaseUnit } = require('../utils/unitConversion');
+const { calculateMaterialCost } = require('../utils/unitConversion');
+const { ValidationError } = require('../utils/validation');
 
 class CostCalculationService {
   /**
@@ -88,30 +89,181 @@ class CostCalculationService {
   }
 
   /**
+   * Validate packaging hierarchy (no self-refs, cycles, orphans, or invalid capacities)
+   * and return items in topological order (parents before children).
+   * @param {Array} packagingConfigs
+   */
+  static validateAndOrderPackagingHierarchy(packagingConfigs = []) {
+    if (!Array.isArray(packagingConfigs) || packagingConfigs.length === 0) {
+      return [];
+    }
+
+    const idToIndex = new Map();
+    packagingConfigs.forEach((pkg, idx) => {
+      if (pkg.id !== undefined && pkg.id !== null) {
+        idToIndex.set(pkg.id, idx);
+      }
+      if (pkg.tempId !== undefined && pkg.tempId !== null) {
+        idToIndex.set(pkg.tempId, idx);
+      }
+    });
+
+    const resolvedParents = packagingConfigs.map((pkg, idx) => {
+      const name = typeof pkg.name === 'string' ? pkg.name.trim() : '';
+      if (!name) {
+        throw new ValidationError(`Packaging item at row ${idx + 1} must have a name`);
+      }
+
+      const unitCost = toDecimal(pkg.unitCost ?? 0);
+      const unitsPerParentNum = Number(pkg.unitsPerParent ?? 1);
+      const productsPerUnitNum = Number(pkg.productsPerUnit ?? 1);
+
+      if (unitCost.isNegative() || !unitCost.isFinite()) {
+        throw new ValidationError(`Packaging '${name}' unitCost must be a non-negative number`);
+      }
+      if (!Number.isInteger(unitsPerParentNum) || unitsPerParentNum <= 0) {
+        throw new ValidationError(`Packaging '${name}' unitsPerParent must be a positive integer`);
+      }
+      if (!Number.isInteger(productsPerUnitNum) || productsPerUnitNum <= 0) {
+        throw new ValidationError(`Packaging '${name}' productsPerUnit must be a positive integer`);
+      }
+
+      let parentIdx = null;
+      if (pkg.parentIndex !== undefined && pkg.parentIndex !== null && pkg.parentIndex !== '') {
+        const pIdx = Number(pkg.parentIndex);
+        if (!Number.isInteger(pIdx) || pIdx < 0 || pIdx >= packagingConfigs.length) {
+          throw new ValidationError(`Packaging '${name}' references an invalid parentIndex`);
+        }
+        if (pIdx === idx) {
+          throw new ValidationError(`Packaging '${name}' cannot reference itself as parent`);
+        }
+        parentIdx = pIdx;
+      } else if (pkg.parentId !== undefined && pkg.parentId !== null && pkg.parentId !== '') {
+        if (pkg.id !== undefined && pkg.id !== null && Number(pkg.parentId) === Number(pkg.id)) {
+          throw new ValidationError(`Packaging '${name}' cannot reference itself as parent`);
+        }
+        if (!idToIndex.has(pkg.parentId) && !idToIndex.has(Number(pkg.parentId))) {
+          throw new ValidationError(`Packaging '${name}' references an orphan or cross-product parentId`);
+        }
+        parentIdx = idToIndex.has(pkg.parentId) ? idToIndex.get(pkg.parentId) : idToIndex.get(Number(pkg.parentId));
+        if (parentIdx === idx) {
+          throw new ValidationError(`Packaging '${name}' cannot reference itself as parent`);
+        }
+      }
+
+      return {
+        originalIndex: idx,
+        parentIdx,
+        name,
+        unitCost,
+        unitsPerParent: unitsPerParentNum,
+        productsPerUnit: productsPerUnitNum,
+        explicitLevel: pkg.level !== undefined && pkg.level !== null ? Number(pkg.level) : null
+      };
+    });
+
+    // Cycle detection & topological ordering
+    const visited = new Array(resolvedParents.length).fill(0); // 0=unvisited, 1=visiting, 2=done
+    const levels = new Array(resolvedParents.length).fill(0);
+    const ordered = [];
+
+    const visit = (idx) => {
+      if (visited[idx] === 2) return;
+      if (visited[idx] === 1) {
+        throw new ValidationError(`Circular packaging parent-child reference detected involving '${resolvedParents[idx].name}'`);
+      }
+      visited[idx] = 1;
+      const node = resolvedParents[idx];
+      if (node.parentIdx !== null) {
+        visit(node.parentIdx);
+        levels[idx] = levels[node.parentIdx] + 1;
+      } else {
+        levels[idx] = node.explicitLevel !== null && node.explicitLevel >= 0 ? node.explicitLevel : 0;
+      }
+      visited[idx] = 2;
+      ordered.push({
+        ...node,
+        level: levels[idx]
+      });
+    };
+
+    for (let i = 0; i < resolvedParents.length; i++) {
+      visit(i);
+    }
+
+    // Validate parent-child capacity consistency
+    for (const node of ordered) {
+      if (node.parentIdx !== null) {
+        const parent = resolvedParents[node.parentIdx];
+        const childTotalProducts = node.unitsPerParent * node.productsPerUnit;
+        if (childTotalProducts > parent.productsPerUnit) {
+          throw new ValidationError(
+            `Packaging '${node.name}' capacity (${node.unitsPerParent} × ${node.productsPerUnit} = ${childTotalProducts}) exceeds parent '${parent.name}' capacity (${parent.productsPerUnit})`
+          );
+        }
+        if (node.unitsPerParent > 1 && childTotalProducts !== parent.productsPerUnit) {
+          throw new ValidationError(
+            `Packaging '${node.name}' capacity (${node.unitsPerParent} × ${node.productsPerUnit} = ${childTotalProducts}) is inconsistent with parent '${parent.name}' capacity (${parent.productsPerUnit})`
+          );
+        }
+      }
+    }
+
+    return ordered;
+  }
+
+  /**
+   * Persist packaging hierarchy for a product inside an active Prisma transaction
+   */
+  static async persistPackagingHierarchyInsideTx(tx, productId, packagingConfigs = []) {
+    await tx.packagingConfig.updateMany({
+      where: { productId: Number(productId) },
+      data: { parentId: null }
+    });
+    await tx.packagingConfig.deleteMany({
+      where: { productId: Number(productId) }
+    });
+
+    const ordered = this.validateAndOrderPackagingHierarchy(packagingConfigs);
+    const indexToCreatedId = new Map();
+    const createdRows = [];
+
+    for (const node of ordered) {
+      const parentDbId = node.parentIdx !== null ? indexToCreatedId.get(node.parentIdx) : null;
+      const created = await tx.packagingConfig.create({
+        data: {
+          productId: Number(productId),
+          name: node.name,
+          level: node.level,
+          parentId: parentDbId,
+          unitCost: node.unitCost,
+          unitsPerParent: node.unitsPerParent,
+          productsPerUnit: node.productsPerUnit
+        }
+      });
+      indexToCreatedId.set(node.originalIndex, created.id);
+      createdRows.push(created);
+    }
+
+    return createdRows;
+  }
+
+  /**
    * Calculate packaging cost per product from packaging hierarchy configs
-   * Supports multi-level packaging (e.g. 1 Outer Carton = ₹120, 8 Inner Boxes = ₹10 each, Tape = ₹15, holds 240 products total)
-   * Formula: Total Packaging Batch Cost / Total Products in Packaging Batch
-   * @param {Array} packagingConfigs 
+   * Formula per node: unitCost / productsPerUnit (using full Decimal precision before final rounding)
+   * @param {Array} packagingConfigs
    */
   static calculatePackagingCostPerProduct(packagingConfigs = []) {
     if (!packagingConfigs || packagingConfigs.length === 0) {
       return new Decimal(0);
     }
 
+    const ordered = this.validateAndOrderPackagingHierarchy(packagingConfigs);
     let totalPackagingCost = new Decimal(0);
 
-    for (const pkg of packagingConfigs) {
-      const unitCost = toDecimal(pkg.unitCost || 0);
-      const unitsPerParent = toDecimal(pkg.unitsPerParent || 1);
-      const productsPerUnit = toDecimal(pkg.productsPerUnit || 1);
-
-      // If productsPerUnit is provided directly, cost per product is unitCost / productsPerUnit
-      if (productsPerUnit.greaterThan(0)) {
-        const perProductCost = unitCost.times(unitsPerParent).dividedBy(productsPerUnit);
-        totalPackagingCost = totalPackagingCost.plus(perProductCost);
-      } else {
-        totalPackagingCost = totalPackagingCost.plus(unitCost);
-      }
+    for (const pkg of ordered) {
+      const perProductCost = pkg.unitCost.dividedBy(toDecimal(pkg.productsPerUnit));
+      totalPackagingCost = totalPackagingCost.plus(perProductCost);
     }
 
     return totalPackagingCost.toDecimalPlaces(4);
@@ -138,6 +290,14 @@ class CostCalculationService {
     const pkg = toDecimal(packagingCost);
     const tra = toDecimal(transportationCost);
     const wstPct = toDecimal(wastagePct);
+
+    if (
+      mat.isNegative() || lab.isNegative() || mac.isNegative() ||
+      ovh.isNegative() || oth.isNegative() || pkg.isNegative() ||
+      tra.isNegative() || wstPct.isNegative()
+    ) {
+      throw new ValidationError('Manufacturing cost components and wastage percentage cannot be negative');
+    }
 
     // Wastage is calculated on material cost (or base cost)
     const wastageCost = mat.times(wstPct).dividedBy(100);
@@ -179,6 +339,15 @@ class CostCalculationService {
   }) {
     const c = toDecimal(cost);
     const pct = toDecimal(profitPercentage);
+    if (!['markup', 'margin', 'given'].includes(profitType)) {
+      throw new ValidationError(`Invalid profitType: '${profitType}'. Must be 'markup', 'margin', or 'given'.`);
+    }
+    if (pct.isNegative()) {
+      throw new ValidationError('Profit percentage cannot be negative');
+    }
+    if (givenSellingPrice !== null && givenSellingPrice !== undefined && toDecimal(givenSellingPrice).isNegative()) {
+      throw new ValidationError('Selling price cannot be negative');
+    }
     let sellingPrice = new Decimal(0);
     let profit = new Decimal(0);
     let markupPct = new Decimal(0);
@@ -212,7 +381,7 @@ class CostCalculationService {
     } else if (profitType === 'margin') {
       // Selling Price = Cost / (1 - Margin% / 100)
       if (pct.greaterThanOrEqualTo(100)) {
-        throw new Error('Profit margin cannot be 100% or greater');
+        throw new ValidationError('Profit margin cannot be 100% or greater');
       }
       const factor = new Decimal(1).minus(pct.dividedBy(100));
       sellingPrice = c.dividedBy(factor);
@@ -241,8 +410,8 @@ class CostCalculationService {
   /**
    * Find affected components when a raw material price changes
    */
-  static async findAffectedComponents(rawMaterialId, manufacturerId) {
-    return prisma.component.findMany({
+  static async findAffectedComponents(rawMaterialId, manufacturerId, db = prisma) {
+    return db.component.findMany({
       where: {
         isArchived: false,
         manufacturerId,
@@ -265,9 +434,9 @@ class CostCalculationService {
   /**
    * Find affected products from a list of component IDs
    */
-  static async findAffectedProducts(componentIds = [], manufacturerId) {
+  static async findAffectedProducts(componentIds = [], manufacturerId, db = prisma) {
     if (componentIds.length === 0) return [];
-    return prisma.product.findMany({
+    return db.product.findMany({
       where: {
         isArchived: false,
         manufacturerId,
@@ -439,27 +608,171 @@ class CostCalculationService {
   }
 
   /**
+   * Synchronize client product price profit/markup/margin metrics inside an active transaction
+   */
+  static async syncClientProductPricesInsideTx(tx, productId, newMfgCost, manufacturerId, now = new Date()) {
+    const clientPrices = await tx.clientProductPrice.findMany({
+      where: { productId: Number(productId), manufacturerId }
+    });
+
+    const cost = toDecimal(newMfgCost);
+    for (const cp of clientPrices) {
+      const clientSellingPrice = toDecimal(cp.sellingPrice);
+      const newClientProfit = clientSellingPrice.minus(cost);
+      const newClientMarkup = cost.greaterThan(0) ? newClientProfit.dividedBy(cost).times(100) : new Decimal(0);
+      const newClientMargin = clientSellingPrice.greaterThan(0) ? newClientProfit.dividedBy(clientSellingPrice).times(100) : new Decimal(0);
+
+      await tx.clientProductPrice.update({
+        where: { id: cp.id },
+        data: {
+          profit: newClientProfit,
+          markup: newClientMarkup,
+          profitMargin: newClientMargin,
+          updatedAt: now
+        }
+      });
+    }
+  }
+
+  /**
+   * Recalculate all active products using any of componentIds inside an active transaction
+   */
+  static async recalculateAffectedProductsInsideTx(tx, componentIds, manufacturerId, now, reason, triggerMaterialId = null) {
+    const affectedProducts = await this.findAffectedProducts(componentIds, manufacturerId, tx);
+    const updatedProducts = [];
+
+    for (const prod of affectedProducts) {
+      const oldMfgCost = toDecimal(prod.manufacturingCost);
+      const oldRecPrice = toDecimal(prod.recommendedSellingPrice);
+
+      let newProdMatCost = new Decimal(0);
+      for (const pc of prod.components) {
+        const freshComp = await tx.component.findFirst({
+          where: { id: pc.componentId, manufacturerId }
+        });
+        const compCost = toDecimal(freshComp.currentCost);
+        const lineCost = toDecimal(pc.quantity).times(compCost);
+
+        await tx.productComponent.update({
+          where: { id: pc.id },
+          data: { cost: lineCost }
+        });
+
+        newProdMatCost = newProdMatCost.plus(lineCost);
+      }
+
+      const packagingCost = prod.packagingConfig?.length > 0
+        ? this.calculatePackagingCostPerProduct(prod.packagingConfig)
+        : toDecimal(prod.packagingCost);
+
+      const mfgResult = this.calculateManufacturingCost({
+        materialCost: newProdMatCost,
+        labourCost: prod.labourCost,
+        machineCost: prod.machineCost,
+        manufacturingOverhead: prod.manufacturingOverhead,
+        otherCost: prod.otherCost,
+        packagingCost,
+        transportationCost: prod.transportationCost,
+        wastagePct: prod.wastagePct
+      });
+
+      const newMfgCost = mfgResult.totalManufacturingCost;
+      const costDiff = newMfgCost.minus(oldMfgCost);
+      const costDiffPct = calculatePercentageChange(oldMfgCost, newMfgCost);
+
+      const pricingResult = this.calculatePricing({
+        cost: newMfgCost,
+        profitType: prod.profitType,
+        profitPercentage: prod.profitPercentage,
+        givenSellingPrice: prod.givenSellingPrice
+      });
+
+      const newRecPrice = pricingResult.sellingPrice;
+
+      await tx.product.update({
+        where: { id: prod.id },
+        data: {
+          materialCost: mfgResult.materialCost,
+          wastageCost: mfgResult.wastageCost,
+          packagingCost: mfgResult.packagingCost,
+          manufacturingCost: newMfgCost,
+          previousManufacturingCost: oldMfgCost,
+          recommendedSellingPrice: newRecPrice,
+          lastRecalculatedAt: now,
+          updatedAt: now
+        }
+      });
+
+      await tx.costChangeHistory.create({
+        data: {
+          productId: prod.id,
+          manufacturerId,
+          previousCost: oldMfgCost,
+          newCost: newMfgCost,
+          difference: costDiff,
+          differencePct: costDiffPct,
+          previousRecommendedPrice: oldRecPrice,
+          newRecommendedPrice: newRecPrice,
+          reason,
+          triggerMaterialId: triggerMaterialId ? Number(triggerMaterialId) : null,
+          changedAt: now
+        }
+      });
+
+      await this.syncClientProductPricesInsideTx(tx, prod.id, newMfgCost, manufacturerId, now);
+
+      updatedProducts.push({
+        id: prod.id,
+        name: prod.name,
+        sku: prod.sku,
+        oldCost: oldMfgCost.toDecimalPlaces(2).toNumber(),
+        newCost: newMfgCost.toDecimalPlaces(2).toNumber(),
+        costDifference: costDiff.toDecimalPlaces(2).toNumber(),
+        costDifferencePct: costDiffPct.toDecimalPlaces(2).toNumber(),
+        oldRecommendedSellingPrice: oldRecPrice.toDecimalPlaces(2).toNumber(),
+        newRecommendedSellingPrice: newRecPrice.toDecimalPlaces(2).toNumber()
+      });
+    }
+
+    return updatedProducts;
+  }
+
+  static async acquireTenantCostLock(tx, manufacturerId) {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(1001::integer, ${Number(manufacturerId)}::integer)`;
+  }
+
+  /**
    * Execute full automated price propagation and update database atomically
    */
   static async propagateRawMaterialPrice(rawMaterialId, newPrice, userId = null, customReason = null, manufacturerId) {
-    const rawMaterial = await prisma.rawMaterial.findFirst({
-      where: { id: Number(rawMaterialId), manufacturerId }
-    });
-
-    if (!rawMaterial) {
-      throw new Error(`Raw material not found or access denied`);
+    const materialId = Number(rawMaterialId);
+    const targetNewPrice = toDecimal(newPrice);
+    if (targetNewPrice.isNegative()) {
+      throw new ValidationError('Price cannot be negative');
     }
 
-    const oldPrice = toDecimal(rawMaterial.currentPrice);
-    const targetNewPrice = toDecimal(newPrice);
-    const diff = targetNewPrice.minus(oldPrice);
-    const diffPct = calculatePercentageChange(oldPrice, targetNewPrice);
-    const now = new Date();
+    return prisma.$transaction(async (tx) => {
+      // Acquire tenant-scoped transaction advisory lock to serialize cross-material & dependent updates
+      await this.acquireTenantCostLock(tx, manufacturerId);
+      // Also lock the raw material row
+      await tx.$queryRaw`SELECT id FROM raw_materials WHERE id = ${materialId} AND "manufacturerId" = ${manufacturerId} FOR UPDATE`;
 
-    const reason = customReason || `Raw material '${rawMaterial.name}' price changed from ₹${oldPrice.toFixed(2)}/${rawMaterial.unit} to ₹${targetNewPrice.toFixed(2)}/${rawMaterial.unit}`;
+      const rawMaterial = await tx.rawMaterial.findFirst({
+        where: { id: materialId, manufacturerId }
+      });
 
-    // 1. Update Raw Material and create price history
-    await prisma.$transaction(async (tx) => {
+      if (!rawMaterial) {
+        throw new Error(`Raw material not found or access denied`);
+      }
+
+      const oldPrice = toDecimal(rawMaterial.currentPrice);
+      const diff = targetNewPrice.minus(oldPrice);
+      const diffPct = calculatePercentageChange(oldPrice, targetNewPrice);
+      const now = new Date();
+
+      const reason = customReason || `Raw material '${rawMaterial.name}' price changed from ₹${oldPrice.toFixed(2)}/${rawMaterial.unit} to ₹${targetNewPrice.toFixed(2)}/${rawMaterial.unit}`;
+
+      // 1. Update Raw Material and create price history
       await tx.rawMaterial.update({
         where: { id: rawMaterial.id },
         data: {
@@ -482,198 +795,87 @@ class CostCalculationService {
           changedAt: now
         }
       });
-    });
 
-    // 2. Find and recalculate affected components
-    const affectedComponents = await this.findAffectedComponents(rawMaterialId, manufacturerId);
-    const updatedComponents = [];
+      // 2. Find and recalculate affected components inside transaction
+      const affectedComponents = await this.findAffectedComponents(materialId, manufacturerId, tx);
+      const updatedComponents = [];
 
-    for (const comp of affectedComponents) {
-      const oldCompCost = toDecimal(comp.currentCost);
+      for (const comp of affectedComponents) {
+        const oldCompCost = toDecimal(comp.currentCost);
 
-      // Recalculate component materials
-      let newCompMatCost = new Decimal(0);
-      for (const cm of comp.materials) {
-        const rate = cm.rawMaterialId === Number(rawMaterialId)
-          ? targetNewPrice
-          : toDecimal(cm.rawMaterial.currentPrice);
-        const lineCost = this.calculateRawMaterialCost(cm.quantity, cm.unit, rate, cm.rawMaterial.unit);
-        
-        await prisma.componentMaterial.update({
-          where: { id: cm.id },
-          data: { cost: lineCost }
-        });
+        let newCompMatCost = new Decimal(0);
+        for (const cm of comp.materials) {
+          const rate = cm.rawMaterialId === materialId
+            ? targetNewPrice
+            : toDecimal(cm.rawMaterial.currentPrice);
+          const lineCost = this.calculateRawMaterialCost(cm.quantity, cm.unit, rate, cm.rawMaterial.unit);
 
-        newCompMatCost = newCompMatCost.plus(lineCost);
-      }
+          await tx.componentMaterial.update({
+            where: { id: cm.id },
+            data: { cost: lineCost }
+          });
 
-      const newTotalCompCost = newCompMatCost.plus(toDecimal(comp.additionalCost));
-
-      await prisma.component.update({
-        where: { id: comp.id },
-        data: {
-          previousCost: oldCompCost,
-          currentCost: newTotalCompCost,
-          updatedAt: now
+          newCompMatCost = newCompMatCost.plus(lineCost);
         }
-      });
 
-      updatedComponents.push({
-        id: comp.id,
-        name: comp.name,
-        oldCost: oldCompCost.toDecimalPlaces(2).toNumber(),
-        newCost: newTotalCompCost.toDecimalPlaces(2).toNumber()
-      });
-    }
+        const newTotalCompCost = newCompMatCost.plus(toDecimal(comp.additionalCost));
 
-    // 3. Find and recalculate affected products
-    const componentIds = affectedComponents.map(c => c.id);
-    const affectedProducts = await this.findAffectedProducts(componentIds, manufacturerId);
-    const updatedProducts = [];
-
-    for (const prod of affectedProducts) {
-      const oldMfgCost = toDecimal(prod.manufacturingCost);
-      const oldRecPrice = toDecimal(prod.recommendedSellingPrice);
-
-      // Recalculate product components cost
-      let newProdMatCost = new Decimal(0);
-      for (const pc of prod.components) {
-        // Fetch freshly updated component cost
-        const freshComp = await prisma.component.findUnique({ where: { id: pc.componentId } });
-        const compCost = toDecimal(freshComp.currentCost);
-        const lineCost = toDecimal(pc.quantity).times(compCost);
-
-        await prisma.productComponent.update({
-          where: { id: pc.id },
-          data: { cost: lineCost }
-        });
-
-        newProdMatCost = newProdMatCost.plus(lineCost);
-      }
-
-      const packagingCost = prod.packagingConfig?.length > 0
-        ? this.calculatePackagingCostPerProduct(prod.packagingConfig)
-        : toDecimal(prod.packagingCost);
-
-      const mfgResult = this.calculateManufacturingCost({
-        materialCost: newProdMatCost,
-        labourCost: prod.labourCost,
-        machineCost: prod.machineCost,
-        manufacturingOverhead: prod.manufacturingOverhead,
-        otherCost: prod.otherCost,
-        packagingCost: packagingCost,
-        transportationCost: prod.transportationCost,
-        wastagePct: prod.wastagePct
-      });
-
-      const newMfgCost = mfgResult.totalManufacturingCost;
-      const costDiff = newMfgCost.minus(oldMfgCost);
-      const costDiffPct = calculatePercentageChange(oldMfgCost, newMfgCost);
-
-      // Recalculate recommended selling price (preserve profit percentage & type)
-      const pricingResult = this.calculatePricing({
-        cost: newMfgCost,
-        profitType: prod.profitType,
-        profitPercentage: prod.profitPercentage,
-        givenSellingPrice: prod.givenSellingPrice
-      });
-
-      const newRecPrice = pricingResult.sellingPrice;
-
-      // Update product record
-      await prisma.product.update({
-        where: { id: prod.id },
-        data: {
-          materialCost: mfgResult.materialCost,
-          wastageCost: mfgResult.wastageCost,
-          packagingCost: mfgResult.packagingCost,
-          manufacturingCost: newMfgCost,
-          previousManufacturingCost: oldMfgCost,
-          recommendedSellingPrice: newRecPrice,
-          lastRecalculatedAt: now,
-          updatedAt: now
-        }
-      });
-
-      // Record in CostChangeHistory
-      await prisma.costChangeHistory.create({
-        data: {
-          productId: prod.id,
-          manufacturerId,
-          previousCost: oldMfgCost,
-          newCost: newMfgCost,
-          difference: costDiff,
-          differencePct: costDiffPct,
-          previousRecommendedPrice: oldRecPrice,
-          newRecommendedPrice: newRecPrice,
-          reason,
-          triggerMaterialId: Number(rawMaterialId),
-          changedAt: now
-        }
-      });
-
-      // Update client product price profit margins (without altering client agreed selling prices)
-      const clientPrices = await prisma.clientProductPrice.findMany({
-        where: { productId: prod.id }
-      });
-
-      for (const cp of clientPrices) {
-        const clientSellingPrice = toDecimal(cp.sellingPrice);
-        const newClientProfit = clientSellingPrice.minus(newMfgCost);
-        const newClientMarkup = newMfgCost.greaterThan(0) ? newClientProfit.dividedBy(newMfgCost).times(100) : new Decimal(0);
-        const newClientMargin = clientSellingPrice.greaterThan(0) ? newClientProfit.dividedBy(clientSellingPrice).times(100) : new Decimal(0);
-
-        await prisma.clientProductPrice.update({
-          where: { id: cp.id },
+        await tx.component.update({
+          where: { id: comp.id },
           data: {
-            profit: newClientProfit,
-            markup: newClientMarkup,
-            profitMargin: newClientMargin,
+            previousCost: oldCompCost,
+            currentCost: newTotalCompCost,
             updatedAt: now
           }
         });
+
+        updatedComponents.push({
+          id: comp.id,
+          name: comp.name,
+          oldCost: oldCompCost.toDecimalPlaces(2).toNumber(),
+          newCost: newTotalCompCost.toDecimalPlaces(2).toNumber()
+        });
       }
 
-      updatedProducts.push({
-        id: prod.id,
-        name: prod.name,
-        sku: prod.sku,
-        oldCost: oldMfgCost.toDecimalPlaces(2).toNumber(),
-        newCost: newMfgCost.toDecimalPlaces(2).toNumber(),
-        costDifference: costDiff.toDecimalPlaces(2).toNumber(),
-        costDifferencePct: costDiffPct.toDecimalPlaces(2).toNumber(),
-        oldRecommendedSellingPrice: oldRecPrice.toDecimalPlaces(2).toNumber(),
-        newRecommendedSellingPrice: newRecPrice.toDecimalPlaces(2).toNumber()
-      });
-    }
-
-    // 4. Record Audit Log
-    await prisma.auditLog.create({
-      data: {
+      // 3. Find and recalculate affected products inside transaction
+      const componentIds = affectedComponents.map(c => c.id);
+      const updatedProducts = await this.recalculateAffectedProductsInsideTx(
+        tx,
+        componentIds,
         manufacturerId,
-        userId,
-        action: 'PRICE_PROPAGATION',
-        entity: 'RawMaterial',
-        entityId: Number(rawMaterialId),
-        oldValue: JSON.stringify({ price: oldPrice.toNumber() }),
-        newValue: JSON.stringify({ price: targetNewPrice.toNumber() }),
-        details: `${reason}. Affected ${updatedComponents.length} components, ${updatedProducts.length} products.`
-      }
-    });
+        now,
+        reason,
+        materialId
+      );
 
-    return {
-      rawMaterial: {
-        id: rawMaterial.id,
-        name: rawMaterial.name,
-        unit: rawMaterial.unit,
-        oldPrice: oldPrice.toDecimalPlaces(2).toNumber(),
-        newPrice: targetNewPrice.toDecimalPlaces(2).toNumber(),
-        difference: diff.toDecimalPlaces(2).toNumber(),
-        differencePct: diffPct.toDecimalPlaces(2).toNumber()
-      },
-      affectedComponents: updatedComponents,
-      affectedProducts: updatedProducts
-    };
+      // 4. Record Audit Log inside transaction
+      await tx.auditLog.create({
+        data: {
+          manufacturerId,
+          userId,
+          action: 'PRICE_PROPAGATION',
+          entity: 'RawMaterial',
+          entityId: materialId,
+          oldValue: JSON.stringify({ price: oldPrice.toNumber() }),
+          newValue: JSON.stringify({ price: targetNewPrice.toNumber() }),
+          details: `${reason}. Affected ${updatedComponents.length} components, ${updatedProducts.length} products.`
+        }
+      });
+
+      return {
+        rawMaterial: {
+          id: rawMaterial.id,
+          name: rawMaterial.name,
+          unit: rawMaterial.unit,
+          oldPrice: oldPrice.toDecimalPlaces(2).toNumber(),
+          newPrice: targetNewPrice.toDecimalPlaces(2).toNumber(),
+          difference: diff.toDecimalPlaces(2).toNumber(),
+          differencePct: diffPct.toDecimalPlaces(2).toNumber()
+        },
+        affectedComponents: updatedComponents,
+        affectedProducts: updatedProducts
+      };
+    }, { maxWait: 10000, timeout: 30000 });
   }
 }
 

@@ -57,8 +57,10 @@ const getDashboardData = async (req, res, next) => {
       const prevCost = p.previousManufacturingCost ? toDecimal(p.previousManufacturingCost).toNumber() : currentCost;
       const costDiff = currentCost - prevCost;
       const recPrice = toDecimal(p.recommendedSellingPrice).toNumber();
-      const givenPrice = p.givenSellingPrice ? toDecimal(p.givenSellingPrice).toNumber() : null;
-      const currentSellingPrice = givenPrice || recPrice;
+      const givenPrice = p.givenSellingPrice !== null && p.givenSellingPrice !== undefined
+        ? toDecimal(p.givenSellingPrice).toNumber()
+        : null;
+      const currentSellingPrice = givenPrice !== null ? givenPrice : recPrice;
       
       const currentProfit = currentSellingPrice - currentCost;
       const recommendedProfit = recPrice - currentCost;

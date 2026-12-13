@@ -2,6 +2,15 @@ const prisma = require('../lib/prisma');
 const CostCalculationService = require('../lib/CostCalculationService');
 const { toDecimal, calculatePercentageChange } = require('../utils/decimalUtils');
 const { getTenantContext } = require('../middleware/auth');
+const { parsePositiveInt, parseDecimalInput } = require('../utils/validation');
+
+const parseJsonField = (val) => {
+  if (val === null || val === undefined) return {};
+  if (typeof val === 'string') {
+    try { return JSON.parse(val); } catch { return {}; }
+  }
+  return val;
+};
 
 // POST /api/what-if/simulate
 const simulateCost = async (req, res, next) => {
@@ -23,8 +32,10 @@ const simulateCost = async (req, res, next) => {
       givenSellingPrice
     } = req.body;
 
+    const parsedProductId = parsePositiveInt(productId, 'productId');
+
     const product = await prisma.product.findFirst({
-      where: { id: Number(productId), manufacturerId },
+      where: { id: parsedProductId, manufacturerId },
       include: {
         components: {
           include: {
@@ -61,13 +72,13 @@ const simulateCost = async (req, res, next) => {
     for (const pc of product.components) {
       const comp = pc.component;
       const simQty = componentQuantityOverrides[comp.id] !== undefined
-        ? toDecimal(componentQuantityOverrides[comp.id])
+        ? parseDecimalInput(componentQuantityOverrides[comp.id], `componentQuantityOverrides[${comp.id}]`, { required: true, min: 0, allowZero: false })
         : toDecimal(pc.quantity);
 
       let simCompMatCost = toDecimal(0);
       for (const cm of comp.materials) {
         const rate = rawMaterialPriceOverrides[cm.rawMaterialId] !== undefined
-          ? toDecimal(rawMaterialPriceOverrides[cm.rawMaterialId])
+          ? parseDecimalInput(rawMaterialPriceOverrides[cm.rawMaterialId], `rawMaterialPriceOverrides[${cm.rawMaterialId}]`, { required: true, min: 0 })
           : toDecimal(cm.rawMaterial.currentPrice);
         
         const lineCost = CostCalculationService.calculateRawMaterialCost(
@@ -95,17 +106,17 @@ const simulateCost = async (req, res, next) => {
     }
 
     // Additional Costs
-    const simLabour = labourCost !== undefined ? toDecimal(labourCost) : toDecimal(product.labourCost);
-    const simMachine = machineCost !== undefined ? toDecimal(machineCost) : toDecimal(product.machineCost);
-    const simOverhead = manufacturingOverhead !== undefined ? toDecimal(manufacturingOverhead) : toDecimal(product.manufacturingOverhead);
-    const simOther = otherCost !== undefined ? toDecimal(otherCost) : toDecimal(product.otherCost);
+    const simLabour = labourCost !== undefined ? parseDecimalInput(labourCost, 'labourCost', { required: true, min: 0 }) : toDecimal(product.labourCost);
+    const simMachine = machineCost !== undefined ? parseDecimalInput(machineCost, 'machineCost', { required: true, min: 0 }) : toDecimal(product.machineCost);
+    const simOverhead = manufacturingOverhead !== undefined ? parseDecimalInput(manufacturingOverhead, 'manufacturingOverhead', { required: true, min: 0 }) : toDecimal(product.manufacturingOverhead);
+    const simOther = otherCost !== undefined ? parseDecimalInput(otherCost, 'otherCost', { required: true, min: 0 }) : toDecimal(product.otherCost);
     const simPackaging = packagingCost !== undefined
-      ? toDecimal(packagingCost)
+      ? parseDecimalInput(packagingCost, 'packagingCost', { required: true, min: 0 })
       : (product.packagingConfig?.length > 0
           ? CostCalculationService.calculatePackagingCostPerProduct(product.packagingConfig)
           : toDecimal(product.packagingCost));
-    const simTransportation = transportationCost !== undefined ? toDecimal(transportationCost) : toDecimal(product.transportationCost);
-    const simWastagePct = wastagePct !== undefined ? toDecimal(wastagePct) : toDecimal(product.wastagePct);
+    const simTransportation = transportationCost !== undefined ? parseDecimalInput(transportationCost, 'transportationCost', { required: true, min: 0 }) : toDecimal(product.transportationCost);
+    const simWastagePct = wastagePct !== undefined ? parseDecimalInput(wastagePct, 'wastagePct', { required: true, min: 0, max: 100 }) : toDecimal(product.wastagePct);
 
     const mfgResult = CostCalculationService.calculateManufacturingCost({
       materialCost: simulatedMaterialCost,
@@ -196,8 +207,8 @@ const getScenarios = async (req, res, next) => {
     });
     res.json(scenarios.map(s => ({
       ...s,
-      parameters: JSON.parse(s.parameters || '{}'),
-      results: JSON.parse(s.results || '{}')
+      parameters: parseJsonField(s.parameters),
+      results: parseJsonField(s.results)
     })));
   } catch (error) {
     next(error);
@@ -218,15 +229,15 @@ const saveScenario = async (req, res, next) => {
         manufacturerId,
         name,
         description,
-        parameters: JSON.stringify(parameters || {}),
-        results: JSON.stringify(results || {})
+        parameters: parameters || {},
+        results: results || {}
       }
     });
 
     res.status(201).json({
       ...scenario,
-      parameters: JSON.parse(scenario.parameters),
-      results: JSON.parse(scenario.results)
+      parameters: parseJsonField(scenario.parameters),
+      results: parseJsonField(scenario.results)
     });
   } catch (error) {
     next(error);
@@ -237,17 +248,17 @@ const saveScenario = async (req, res, next) => {
 const deleteScenario = async (req, res, next) => {
   try {
     const { manufacturerId } = getTenantContext(req);
-    const { id } = req.params;
+    const id = parsePositiveInt(req.params.id, 'scenarioId');
     
     const existing = await prisma.whatIfScenario.findFirst({
-      where: { id: Number(id), manufacturerId }
+      where: { id, manufacturerId }
     });
     
     if (!existing) {
       return res.status(404).json({ error: 'Scenario not found or access denied' });
     }
     
-    await prisma.whatIfScenario.delete({ where: { id: Number(id) } });
+    await prisma.whatIfScenario.delete({ where: { id } });
     res.json({ message: 'Scenario deleted successfully' });
   } catch (error) {
     next(error);

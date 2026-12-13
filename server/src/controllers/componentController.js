@@ -1,7 +1,10 @@
 const prisma = require('../lib/prisma');
 const CostCalculationService = require('../lib/CostCalculationService');
-const { toDecimal, calculatePercentageChange } = require('../utils/decimalUtils');
+const { toDecimal } = require('../utils/decimalUtils');
 const { getTenantContext } = require('../middleware/auth');
+const { parsePositiveInt, sanitizeSortBy, parseDecimalInput } = require('../utils/validation');
+
+const ALLOWED_COMPONENT_SORT_FIELDS = ['name', 'currentCost', 'additionalCost', 'createdAt', 'updatedAt'];
 
 // GET /api/components
 const getComponents = async (req, res, next) => {
@@ -23,9 +26,11 @@ const getComponents = async (req, res, next) => {
       ];
     }
 
+    const safeSortBy = sanitizeSortBy(sortBy, ALLOWED_COMPONENT_SORT_FIELDS, 'name');
+
     const components = await prisma.component.findMany({
       where,
-      orderBy: { [sortBy]: sortOrder.toLowerCase() === 'desc' ? 'desc' : 'asc' },
+      orderBy: { [safeSortBy]: sortOrder.toLowerCase() === 'desc' ? 'desc' : 'asc' },
       include: {
         materials: {
           include: {
@@ -76,9 +81,9 @@ const getComponents = async (req, res, next) => {
 const getComponentById = async (req, res, next) => {
   try {
     const { manufacturerId } = getTenantContext(req);
-    const { id } = req.params;
+    const id = parsePositiveInt(req.params.id, 'componentId');
     const component = await prisma.component.findFirst({
-      where: { id: Number(id), manufacturerId },
+      where: { id, manufacturerId },
       include: {
         materials: {
           include: {
@@ -166,10 +171,7 @@ const createComponent = async (req, res, next) => {
         return res.status(400).json({ error: `Raw material #${item.rawMaterialId} not found` });
       }
 
-      const qty = toDecimal(item.quantity);
-      if (qty.lessThanOrEqualTo(0)) {
-        return res.status(400).json({ error: `Quantity for material '${rm.name}' must be greater than zero` });
-      }
+      const qty = parseDecimalInput(item.quantity, `quantity for '${rm.name}'`, { required: true, min: 0, allowZero: false });
 
       const unit = (item.unit || rm.unit).toLowerCase();
       const lineCost = CostCalculationService.calculateRawMaterialCost(
@@ -188,7 +190,7 @@ const createComponent = async (req, res, next) => {
       });
     }
 
-    const addCost = toDecimal(additionalCost);
+    const addCost = parseDecimalInput(additionalCost, 'additionalCost', { defaultValue: 0, min: 0 });
     const totalComponentCost = totalMaterialCost.plus(addCost);
 
     const component = await prisma.component.create({
@@ -229,74 +231,75 @@ const createComponent = async (req, res, next) => {
 // PUT /api/components/:id
 const updateComponent = async (req, res, next) => {
   try {
-    const { manufacturerId } = getTenantContext(req);
-    const { id } = req.params;
+    const { manufacturerId, userId } = getTenantContext(req);
+    const id = parsePositiveInt(req.params.id, 'componentId');
     const { name, description, additionalCost = 0, materials = [] } = req.body;
+    const now = new Date();
 
-    const existing = await prisma.component.findFirst({
-      where: { id: Number(id), manufacturerId }
-    });
+    const updated = await prisma.$transaction(async (tx) => {
+      await CostCalculationService.acquireTenantCostLock(tx, manufacturerId);
 
-    if (!existing) {
-      return res.status(404).json({ error: 'Component not found or access denied' });
-    }
-
-    if (!materials || materials.length === 0) {
-      return res.status(400).json({ error: 'At least one raw material is required for the component BOM' });
-    }
-
-    // Verify raw materials ownership
-    const rawMaterialIds = [...new Set(materials.map(m => Number(m.rawMaterialId)))];
-    const rawMaterialsList = await prisma.rawMaterial.findMany({
-      where: { id: { in: rawMaterialIds }, manufacturerId }
-    });
-    
-    if (rawMaterialsList.length !== rawMaterialIds.length) {
-      return res.status(403).json({ error: 'One or more raw materials do not exist or belong to another manufacturer.' });
-    }
-    
-    const rmMap = new Map(rawMaterialsList.map(r => [r.id, r]));
-
-    const calculatedMaterials = [];
-    let totalMaterialCost = toDecimal(0);
-
-    for (const item of materials) {
-      const rm = rmMap.get(Number(item.rawMaterialId));
-      if (!rm) {
-        return res.status(400).json({ error: `Raw material #${item.rawMaterialId} not found` });
-      }
-
-      const qty = toDecimal(item.quantity);
-      if (qty.lessThanOrEqualTo(0)) {
-        return res.status(400).json({ error: `Quantity for material '${rm.name}' must be greater than zero` });
-      }
-
-      const unit = (item.unit || rm.unit).toLowerCase();
-      const lineCost = CostCalculationService.calculateRawMaterialCost(
-        qty,
-        unit,
-        toDecimal(rm.currentPrice),
-        rm.unit
-      );
-
-      totalMaterialCost = totalMaterialCost.plus(lineCost);
-      calculatedMaterials.push({
-        componentId: Number(id),
-        rawMaterialId: rm.id,
-        quantity: qty,
-        unit: unit,
-        cost: lineCost
+      const existing = await tx.component.findFirst({
+        where: { id, manufacturerId }
       });
-    }
 
-    const addCost = toDecimal(additionalCost);
-    const totalComponentCost = totalMaterialCost.plus(addCost);
-    const oldCost = toDecimal(existing.currentCost);
+      if (!existing) {
+        const err = new Error('Component not found or access denied');
+        err.statusCode = 404;
+        throw err;
+      }
 
-    // Delete existing materials and recreate inside transaction
-    await prisma.$transaction(async (tx) => {
+      if (!materials || materials.length === 0) {
+        const err = new Error('At least one raw material is required for the component BOM');
+        err.statusCode = 400;
+        throw err;
+      }
+
+      const addCost = parseDecimalInput(additionalCost, 'additionalCost', { defaultValue: 0, min: 0 });
+      const rawMaterialIds = [...new Set(materials.map(m => parsePositiveInt(m.rawMaterialId, 'rawMaterialId')))];
+
+      // Verify raw materials ownership inside locked transaction
+      const rawMaterialsList = await tx.rawMaterial.findMany({
+        where: { id: { in: rawMaterialIds }, manufacturerId }
+      });
+
+      if (rawMaterialsList.length !== rawMaterialIds.length) {
+        const err = new Error('One or more raw materials do not exist or belong to another manufacturer.');
+        err.statusCode = 403;
+        throw err;
+      }
+
+      const rmMap = new Map(rawMaterialsList.map(r => [r.id, r]));
+      const calculatedMaterials = [];
+      let totalMaterialCost = toDecimal(0);
+
+      for (const item of materials) {
+        const rm = rmMap.get(Number(item.rawMaterialId));
+        const qty = parseDecimalInput(item.quantity, `quantity for '${rm.name}'`, { required: true, min: 0, allowZero: false });
+
+        const unit = (item.unit || rm.unit).toLowerCase();
+        const lineCost = CostCalculationService.calculateRawMaterialCost(
+          qty,
+          unit,
+          toDecimal(rm.currentPrice),
+          rm.unit
+        );
+
+        totalMaterialCost = totalMaterialCost.plus(lineCost);
+        calculatedMaterials.push({
+          componentId: id,
+          rawMaterialId: rm.id,
+          quantity: qty,
+          unit: unit,
+          cost: lineCost
+        });
+      }
+
+      const totalComponentCost = totalMaterialCost.plus(addCost);
+      const oldCost = toDecimal(existing.currentCost);
+
       await tx.componentMaterial.deleteMany({
-        where: { componentId: Number(id) }
+        where: { componentId: id }
       });
 
       await tx.componentMaterial.createMany({
@@ -304,90 +307,46 @@ const updateComponent = async (req, res, next) => {
       });
 
       await tx.component.update({
-        where: { id: Number(id) },
+        where: { id },
         data: {
           name: name || existing.name,
           description: description !== undefined ? description : existing.description,
           additionalCost: addCost,
           currentCost: totalComponentCost,
           previousCost: oldCost,
-          updatedAt: new Date()
+          updatedAt: now
         }
       });
-    });
 
-    // If cost changed, recalculate all parent products belonging to this manufacturer!
-    const parentProducts = await prisma.product.findMany({
-      where: {
-        manufacturerId,
-        isArchived: false,
-        components: { some: { componentId: Number(id) } }
-      },
-      include: {
-        components: { include: { component: true } },
-        packagingConfig: true
-      }
-    });
-
-    for (const prod of parentProducts) {
-      let newProdMatCost = toDecimal(0);
-      for (const pc of prod.components) {
-        const compCost = pc.componentId === Number(id)
-          ? totalComponentCost
-          : toDecimal(pc.component.currentCost);
-        const lineCost = toDecimal(pc.quantity).times(compCost);
-        newProdMatCost = newProdMatCost.plus(lineCost);
-
-        if (pc.componentId === Number(id)) {
-          await prisma.productComponent.update({
-            where: { id: pc.id },
-            data: { cost: lineCost }
-          });
-        }
+      if (!totalComponentCost.equals(oldCost)) {
+        const reason = `Component '${name || existing.name}' cost updated from ₹${oldCost.toFixed(2)} to ₹${totalComponentCost.toFixed(2)}`;
+        await CostCalculationService.recalculateAffectedProductsInsideTx(
+          tx,
+          [id],
+          manufacturerId,
+          now,
+          reason
+        );
       }
 
-      const packagingCost = prod.packagingConfig?.length > 0
-        ? CostCalculationService.calculatePackagingCostPerProduct(prod.packagingConfig)
-        : toDecimal(prod.packagingCost);
-
-      const mfgResult = CostCalculationService.calculateManufacturingCost({
-        materialCost: newProdMatCost,
-        labourCost: prod.labourCost,
-        machineCost: prod.machineCost,
-        manufacturingOverhead: prod.manufacturingOverhead,
-        otherCost: prod.otherCost,
-        packagingCost,
-        transportationCost: prod.transportationCost,
-        wastagePct: prod.wastagePct
-      });
-
-      const pricing = CostCalculationService.calculatePricing({
-        cost: mfgResult.totalManufacturingCost,
-        profitType: prod.profitType,
-        profitPercentage: prod.profitPercentage,
-        givenSellingPrice: prod.givenSellingPrice
-      });
-
-      await prisma.product.update({
-        where: { id: prod.id },
+      await tx.auditLog.create({
         data: {
-          materialCost: mfgResult.materialCost,
-          wastageCost: mfgResult.wastageCost,
-          packagingCost: mfgResult.packagingCost,
-          manufacturingCost: mfgResult.totalManufacturingCost,
-          previousManufacturingCost: prod.manufacturingCost,
-          recommendedSellingPrice: pricing.sellingPrice,
-          lastRecalculatedAt: new Date()
+          manufacturerId,
+          userId,
+          action: 'UPDATE',
+          entity: 'Component',
+          entityId: id,
+          details: `Updated component '${name || existing.name}' (cost: ₹${totalComponentCost.toFixed(2)})`
         }
       });
-    }
 
-    const updated = await prisma.component.findFirst({
-      where: { id: Number(id), manufacturerId },
-      include: {
-        materials: { include: { rawMaterial: true } }
-      }
-    });
+      return tx.component.findFirst({
+        where: { id, manufacturerId },
+        include: {
+          materials: { include: { rawMaterial: true } }
+        }
+      });
+    }, { maxWait: 10000, timeout: 30000 });
 
     res.json(updated);
   } catch (error) {
@@ -440,8 +399,7 @@ const duplicateComponent = async (req, res, next) => {
 const deleteComponent = async (req, res, next) => {
   try {
     const { manufacturerId } = getTenantContext(req);
-    const { id } = req.params;
-    const compId = Number(id);
+    const compId = parsePositiveInt(req.params.id, 'componentId');
 
     const existing = await prisma.component.findFirst({
       where: { id: compId, manufacturerId },
@@ -466,8 +424,10 @@ const deleteComponent = async (req, res, next) => {
       });
     }
 
-    await prisma.componentMaterial.deleteMany({ where: { componentId: compId } });
-    await prisma.component.delete({ where: { id: compId } });
+    await prisma.$transaction(async (tx) => {
+      await tx.componentMaterial.deleteMany({ where: { componentId: compId } });
+      await tx.component.delete({ where: { id: compId } });
+    });
 
     res.json({ message: 'Component deleted successfully', deleted: true });
   } catch (error) {

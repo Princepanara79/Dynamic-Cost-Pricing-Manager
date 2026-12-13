@@ -38,11 +38,29 @@ model User {
   createdAt      DateTime     @default(now())
   updatedAt      DateTime     @updatedAt
 
-  manufacturer   Manufacturer @relation(fields: [manufacturerId], references: [id], onDelete: Cascade)
+  manufacturer   Manufacturer  @relation(fields: [manufacturerId], references: [id], onDelete: Cascade)
   auditLogs      AuditLog[]
-  sales          Sale[]       @relation("SaleUser")
+  sales          Sale[]        @relation("SaleUser")
+  sessions       UserSession[]
 
   @@map("users")
+}
+
+model UserSession {
+  id             Int      @id @default(autoincrement())
+  userId         Int
+  manufacturerId Int
+  tokenHash      String   @unique
+  roleAtIssue    String
+  isRevoked      Boolean  @default(false)
+  expiresAt      DateTime
+  createdAt      DateTime @default(now())
+  lastUsedAt     DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("user_sessions")
 }
 
 model RawMaterial {

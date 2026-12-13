@@ -1,7 +1,10 @@
 const prisma = require('../lib/prisma');
 const CostCalculationService = require('../lib/CostCalculationService');
-const { toDecimal, calculatePercentageChange } = require('../utils/decimalUtils');
+const { toDecimal } = require('../utils/decimalUtils');
 const { getTenantContext } = require('../middleware/auth');
+const { parsePositiveInt, sanitizeSortBy, parseDecimalInput } = require('../utils/validation');
+
+const ALLOWED_RM_SORT_FIELDS = ['name', 'category', 'unit', 'currentPrice', 'createdAt', 'updatedAt'];
 
 // GET /api/raw-materials
 const getRawMaterials = async (req, res, next) => {
@@ -28,9 +31,11 @@ const getRawMaterials = async (req, res, next) => {
       ];
     }
 
+    const safeSortBy = sanitizeSortBy(sortBy, ALLOWED_RM_SORT_FIELDS, 'name');
+
     const rawMaterials = await prisma.rawMaterial.findMany({
       where,
-      orderBy: { [sortBy]: sortOrder.toLowerCase() === 'desc' ? 'desc' : 'asc' },
+      orderBy: { [safeSortBy]: sortOrder.toLowerCase() === 'desc' ? 'desc' : 'asc' },
       include: {
         _count: {
           select: { componentMaterials: true }
@@ -57,9 +62,9 @@ const getRawMaterials = async (req, res, next) => {
 const getRawMaterialById = async (req, res, next) => {
   try {
     const { manufacturerId } = getTenantContext(req);
-    const { id } = req.params;
+    const id = parsePositiveInt(req.params.id, 'rawMaterialId');
     const rawMaterial = await prisma.rawMaterial.findFirst({
-      where: { id: Number(id), manufacturerId },
+      where: { id, manufacturerId },
       include: {
         priceHistory: {
           orderBy: { changedAt: 'desc' },
@@ -141,45 +146,46 @@ const createRawMaterial = async (req, res, next) => {
     const { manufacturerId, userId } = getTenantContext(req);
     const { name, category, unit, currentPrice, description } = req.body;
 
-    if (!name || !category || !unit || currentPrice === undefined || currentPrice === null) {
+    if (!name || !category || !unit) {
       return res.status(400).json({ error: 'Name, category, unit, and current price are required' });
     }
 
-    const price = toDecimal(currentPrice);
-    if (price.isNegative()) {
-      return res.status(400).json({ error: 'Price cannot be negative' });
-    }
+    const price = parseDecimalInput(currentPrice, 'currentPrice', { required: true, min: 0 });
 
-    const newMaterial = await prisma.rawMaterial.create({
-      data: {
-        manufacturerId,
-        name,
-        category,
-        unit: unit.toLowerCase(),
-        currentPrice: price,
-        description,
-        priceHistory: {
-          create: {
-            manufacturerId,
-            previousPrice: price,
-            newPrice: price,
-            difference: 0,
-            changePct: 0
+    const newMaterial = await prisma.$transaction(async (tx) => {
+      const created = await tx.rawMaterial.create({
+        data: {
+          manufacturerId,
+          name,
+          category,
+          unit: unit.toLowerCase(),
+          currentPrice: price,
+          description,
+          priceHistory: {
+            create: {
+              manufacturerId,
+              previousPrice: price,
+              newPrice: price,
+              difference: 0,
+              changePct: 0
+            }
           }
         }
-      }
-    });
+      });
 
-    await prisma.auditLog.create({
-      data: {
-        manufacturerId,
-        userId,
-        action: 'CREATE',
-        entity: 'RawMaterial',
-        entityId: newMaterial.id,
-        newValue: JSON.stringify(newMaterial),
-        details: `Created raw material ${name} at ₹${price}/${unit}`
-      }
+      await tx.auditLog.create({
+        data: {
+          manufacturerId,
+          userId,
+          action: 'CREATE',
+          entity: 'RawMaterial',
+          entityId: created.id,
+          newValue: JSON.stringify(created),
+          details: `Created raw material ${name} at ₹${price}/${unit}`
+        }
+      });
+
+      return created;
     });
 
     res.status(201).json({
@@ -195,35 +201,39 @@ const createRawMaterial = async (req, res, next) => {
 const updateRawMaterial = async (req, res, next) => {
   try {
     const { manufacturerId, userId } = getTenantContext(req);
-    const { id } = req.params;
+    const id = parsePositiveInt(req.params.id, 'rawMaterialId');
     const { name, category, unit, description } = req.body;
 
-    const existing = await prisma.rawMaterial.findFirst({ where: { id: Number(id), manufacturerId } });
+    const existing = await prisma.rawMaterial.findFirst({ where: { id, manufacturerId } });
     if (!existing) {
       return res.status(404).json({ error: 'Raw material not found or access denied' });
     }
 
-    const updated = await prisma.rawMaterial.update({
-      where: { id: Number(id) },
-      data: {
-        name: name !== undefined ? name : existing.name,
-        category: category !== undefined ? category : existing.category,
-        unit: unit !== undefined ? unit.toLowerCase() : existing.unit,
-        description: description !== undefined ? description : existing.description
-      }
-    });
+    const updated = await prisma.$transaction(async (tx) => {
+      const saved = await tx.rawMaterial.update({
+        where: { id },
+        data: {
+          name: name !== undefined ? name : existing.name,
+          category: category !== undefined ? category : existing.category,
+          unit: unit !== undefined ? unit.toLowerCase() : existing.unit,
+          description: description !== undefined ? description : existing.description
+        }
+      });
 
-    await prisma.auditLog.create({
-      data: {
-        manufacturerId,
-        userId,
-        action: 'UPDATE',
-        entity: 'RawMaterial',
-        entityId: updated.id,
-        oldValue: JSON.stringify(existing),
-        newValue: JSON.stringify(updated),
-        details: `Updated raw material details for ${updated.name}`
-      }
+      await tx.auditLog.create({
+        data: {
+          manufacturerId,
+          userId,
+          action: 'UPDATE',
+          entity: 'RawMaterial',
+          entityId: saved.id,
+          oldValue: JSON.stringify(existing),
+          newValue: JSON.stringify(saved),
+          details: `Updated raw material details for ${saved.name}`
+        }
+      });
+
+      return saved;
     });
 
     res.json({
@@ -239,20 +249,16 @@ const updateRawMaterial = async (req, res, next) => {
 const previewPriceImpact = async (req, res, next) => {
   try {
     const { manufacturerId } = getTenantContext(req);
-    const { id } = req.params;
-    const { newPrice } = req.query;
-
-    if (!newPrice || isNaN(Number(newPrice))) {
-      return res.status(400).json({ error: 'Valid newPrice query parameter is required' });
-    }
+    const id = parsePositiveInt(req.params.id, 'rawMaterialId');
+    const parsedNewPrice = parseDecimalInput(req.query.newPrice, 'newPrice', { required: true, min: 0 });
     
     // Ensure the material belongs to this manufacturer
-    const existing = await prisma.rawMaterial.findFirst({ where: { id: Number(id), manufacturerId } });
+    const existing = await prisma.rawMaterial.findFirst({ where: { id, manufacturerId } });
     if (!existing) {
       return res.status(404).json({ error: 'Raw material not found or access denied' });
     }
 
-    const impact = await CostCalculationService.calculatePriceImpactPreview(id, newPrice, manufacturerId);
+    const impact = await CostCalculationService.calculatePriceImpactPreview(id, parsedNewPrice, manufacturerId);
     res.json(impact);
   } catch (error) {
     next(error);
@@ -263,20 +269,12 @@ const previewPriceImpact = async (req, res, next) => {
 const updatePrice = async (req, res, next) => {
   try {
     const { manufacturerId, userId } = getTenantContext(req);
-    const { id } = req.params;
-    const { newPrice, reason } = req.body;
-
-    if (newPrice === undefined || isNaN(Number(newPrice))) {
-      return res.status(400).json({ error: 'Valid newPrice is required' });
-    }
-
-    const price = toDecimal(newPrice);
-    if (price.isNegative()) {
-      return res.status(400).json({ error: 'Price cannot be negative' });
-    }
+    const id = parsePositiveInt(req.params.id, 'rawMaterialId');
+    const { reason } = req.body;
+    const price = parseDecimalInput(req.body.newPrice, 'newPrice', { required: true, min: 0 });
     
     // Ensure the material belongs to this manufacturer
-    const existing = await prisma.rawMaterial.findFirst({ where: { id: Number(id), manufacturerId } });
+    const existing = await prisma.rawMaterial.findFirst({ where: { id, manufacturerId } });
     if (!existing) {
       return res.status(404).json({ error: 'Raw material not found or access denied' });
     }
@@ -302,8 +300,7 @@ const updatePrice = async (req, res, next) => {
 const deleteRawMaterial = async (req, res, next) => {
   try {
     const { manufacturerId, userId } = getTenantContext(req);
-    const { id } = req.params;
-    const materialId = Number(id);
+    const materialId = parsePositiveInt(req.params.id, 'rawMaterialId');
 
     const existing = await prisma.rawMaterial.findFirst({
       where: { id: materialId, manufacturerId },
@@ -348,18 +345,20 @@ const deleteRawMaterial = async (req, res, next) => {
     }
 
     // Otherwise safe hard delete
-    await prisma.rawMaterialPriceHistory.deleteMany({ where: { rawMaterialId: materialId, manufacturerId } });
-    await prisma.rawMaterial.delete({ where: { id: materialId } });
+    await prisma.$transaction(async (tx) => {
+      await tx.rawMaterialPriceHistory.deleteMany({ where: { rawMaterialId: materialId, manufacturerId } });
+      await tx.rawMaterial.delete({ where: { id: materialId } });
 
-    await prisma.auditLog.create({
-      data: {
-        manufacturerId,
-        userId,
-        action: 'DELETE',
-        entity: 'RawMaterial',
-        entityId: materialId,
-        details: `Deleted unused raw material ${existing.name}`
-      }
+      await tx.auditLog.create({
+        data: {
+          manufacturerId,
+          userId,
+          action: 'DELETE',
+          entity: 'RawMaterial',
+          entityId: materialId,
+          details: `Deleted unused raw material ${existing.name}`
+        }
+      });
     });
 
     res.json({ message: 'Raw material deleted successfully', deleted: true });
@@ -372,15 +371,15 @@ const deleteRawMaterial = async (req, res, next) => {
 const getPriceHistory = async (req, res, next) => {
   try {
     const { manufacturerId } = getTenantContext(req);
-    const { id } = req.params;
+    const id = parsePositiveInt(req.params.id, 'rawMaterialId');
     
-    const existing = await prisma.rawMaterial.findFirst({ where: { id: Number(id), manufacturerId } });
+    const existing = await prisma.rawMaterial.findFirst({ where: { id, manufacturerId } });
     if (!existing) {
       return res.status(404).json({ error: 'Raw material not found or access denied' });
     }
     
     const history = await prisma.rawMaterialPriceHistory.findMany({
-      where: { rawMaterialId: Number(id), manufacturerId },
+      where: { rawMaterialId: id, manufacturerId },
       orderBy: { changedAt: 'asc' }
     });
 

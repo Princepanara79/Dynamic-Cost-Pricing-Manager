@@ -9,18 +9,42 @@ const authenticate = async (req, res, next) => {
     }
 
     const token = authHeader.split(' ')[1];
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    if (!process.env.JWT_SECRET) {
+      throw new Error('JWT_SECRET is not configured');
+    }
 
-    const user = await prisma.user.findUnique({
-      where: { id: decoded.id },
-      select: { id: true, email: true, name: true, role: true, manufacturerId: true, isActive: true }
-    });
+    const decoded = jwt.verify(token, process.env.JWT_SECRET, { algorithms: ['HS256'] });
+    if (!decoded.sid) {
+      return res.status(401).json({ error: 'Unauthorized: Missing session binding' });
+    }
+
+    const [user, session] = await Promise.all([
+      prisma.user.findUnique({
+        where: { id: decoded.id },
+        select: { id: true, email: true, name: true, role: true, manufacturerId: true, isActive: true }
+      }),
+      prisma.userSession.findUnique({
+        where: { id: decoded.sid }
+      })
+    ]);
 
     if (!user || !user.isActive) {
       return res.status(401).json({ error: 'Unauthorized: Invalid or inactive user' });
     }
 
+    if (
+      !session ||
+      session.userId !== user.id ||
+      session.isRevoked ||
+      session.expiresAt <= new Date() ||
+      session.roleAtIssue !== user.role ||
+      session.manufacturerId !== user.manufacturerId
+    ) {
+      return res.status(401).json({ error: 'Unauthorized: Session expired or revoked' });
+    }
+
     req.user = user;
+    req.sessionId = session.id;
     next();
   } catch (error) {
     res.status(401).json({ error: 'Unauthorized: Invalid token' });

@@ -1,5 +1,6 @@
 const { Decimal } = require('decimal.js');
 const { toDecimal, multiply, divide } = require('./decimalUtils');
+const { ValidationError } = require('./validation');
 
 const UNIT_GROUPS = {
   // Mass (base: kg)
@@ -96,9 +97,12 @@ const calculateMaterialCost = (quantity, usageUnit, pricePerMaterialUnit, materi
   const qty = toDecimal(quantity);
   const rate = toDecimal(pricePerMaterialUnit);
 
-  if (!usageInfo || !matInfo || usageInfo.base !== matInfo.base) {
-    // Fallback direct multiplication if unit groups are unspecified or mismatched
-    return qty.times(rate);
+  if (!usageInfo || !matInfo) {
+    throw new ValidationError(`Unsupported unit conversion from '${usageUnit}' to '${materialUnit}'`);
+  }
+
+  if (usageInfo.base !== matInfo.base) {
+    throw new ValidationError(`Incompatible unit dimensions: cannot convert '${usageUnit}' (${usageInfo.base}) to '${materialUnit}' (${matInfo.base})`);
   }
 
   // Factor from usageUnit to materialUnit = usageInfo.factor / matInfo.factor

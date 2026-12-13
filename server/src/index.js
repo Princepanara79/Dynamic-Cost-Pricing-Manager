@@ -19,29 +19,49 @@ const rateLimit = require('express-rate-limit');
 
 const app = express();
 
+if (!process.env.JWT_SECRET) {
+  throw new Error('FATAL: JWT_SECRET environment variable must be configured.');
+}
+
 app.use(helmet());
 
-const allowedOrigins = process.env.CLIENT_URL ? process.env.CLIENT_URL.split(',') : [];
+const devOrigins = ['http://localhost:5173', 'http://127.0.0.1:5173'];
+const configuredOrigins = process.env.CLIENT_URL
+  ? process.env.CLIENT_URL.split(',').map(o => o.trim()).filter(Boolean)
+  : [];
+const allowedOrigins = process.env.NODE_ENV === 'production'
+  ? configuredOrigins
+  : [...new Set([...configuredOrigins, ...devOrigins])];
+
 app.use(cors({
   origin: function (origin, callback) {
-    if (!origin || allowedOrigins.indexOf(origin) !== -1 || process.env.NODE_ENV === 'development') {
+    if (!origin || allowedOrigins.includes(origin)) {
       callback(null, true);
     } else {
-      callback(new Error('Not allowed by CORS'));
+      const err = new Error('Not allowed by CORS');
+      err.statusCode = 403;
+      callback(err);
     }
   },
   credentials: true
 }));
-app.use(express.json());
+app.use(express.json({ limit: '1mb' }));
 
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 20, // limit each IP to 20 requests per windowMs for auth
+  max: process.env.NODE_ENV === 'test' ? 1000 : 20,
   message: { error: 'Too many requests from this IP, please try again later.' }
 });
 
-// Apply rate limiter to auth routes
+const apiLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: process.env.NODE_ENV === 'test' ? 5000 : 300,
+  message: { error: 'Too many API requests, please try again later.' }
+});
+
+// Apply rate limiter to auth routes and general API routes
 app.use('/api/auth', authLimiter, authRoutes);
+app.use('/api', apiLimiter);
 
 // Health Check
 app.get('/api/health', (req, res) => {
@@ -68,6 +88,10 @@ app.use('/api/settings', settingsRoutes);
 app.use(errorHandler);
 
 const PORT = process.env.PORT || 5000;
-app.listen(PORT, () => {
-  console.log(`Dynamic Costing Server running on port ${PORT} in ${process.env.NODE_ENV} mode`);
-});
+if (require.main === module) {
+  app.listen(PORT, () => {
+    console.log(`Dynamic Costing Server running on port ${PORT} in ${process.env.NODE_ENV} mode`);
+  });
+}
+
+module.exports = app;

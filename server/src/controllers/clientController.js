@@ -1,6 +1,9 @@
 const prisma = require('../lib/prisma');
 const { toDecimal } = require('../utils/decimalUtils');
 const { getTenantContext } = require('../middleware/auth');
+const { parsePositiveInt, sanitizeSortBy } = require('../utils/validation');
+
+const ALLOWED_CLIENT_SORT_FIELDS = ['name', 'code', 'createdAt', 'updatedAt'];
 
 // GET /api/clients
 const getClients = async (req, res, next) => {
@@ -25,9 +28,11 @@ const getClients = async (req, res, next) => {
       ];
     }
 
+    const safeSortBy = sanitizeSortBy(sortBy, ALLOWED_CLIENT_SORT_FIELDS, 'name');
+
     const clients = await prisma.client.findMany({
       where,
-      orderBy: { [sortBy]: sortOrder.toLowerCase() === 'desc' ? 'desc' : 'asc' },
+      orderBy: { [safeSortBy]: sortOrder.toLowerCase() === 'desc' ? 'desc' : 'asc' },
       include: {
         productPrices: {
           include: { product: true }
@@ -80,9 +85,9 @@ const getClients = async (req, res, next) => {
 const getClientById = async (req, res, next) => {
   try {
     const { manufacturerId } = getTenantContext(req);
-    const { id } = req.params;
+    const id = parsePositiveInt(req.params.id, 'clientId');
     const client = await prisma.client.findFirst({
-      where: { id: Number(id), manufacturerId },
+      where: { id, manufacturerId },
       include: {
         productPrices: {
           include: { product: true }
@@ -209,11 +214,11 @@ const createClient = async (req, res, next) => {
 const updateClient = async (req, res, next) => {
   try {
     const { manufacturerId } = getTenantContext(req);
-    const { id } = req.params;
+    const id = parsePositiveInt(req.params.id, 'clientId');
     const { name, code, contact, email, phone, address, notes, status } = req.body;
 
     const existing = await prisma.client.findFirst({ 
-      where: { id: Number(id), manufacturerId } 
+      where: { id, manufacturerId } 
     });
     
     if (!existing) {
@@ -230,7 +235,7 @@ const updateClient = async (req, res, next) => {
     }
 
     const updated = await prisma.client.update({
-      where: { id: Number(id) },
+      where: { id },
       data: {
         name: name || existing.name,
         code: code || existing.code,
@@ -254,8 +259,7 @@ const updateClient = async (req, res, next) => {
 const deleteClient = async (req, res, next) => {
   try {
     const { manufacturerId } = getTenantContext(req);
-    const { id } = req.params;
-    const clientId = Number(id);
+    const clientId = parsePositiveInt(req.params.id, 'clientId');
 
     const existing = await prisma.client.findFirst({
       where: { id: clientId, manufacturerId },
@@ -280,9 +284,11 @@ const deleteClient = async (req, res, next) => {
       });
     }
 
-    await prisma.clientProductPrice.deleteMany({ where: { clientId } });
-    await prisma.clientPriceHistory.deleteMany({ where: { clientId } });
-    await prisma.client.delete({ where: { id: clientId } });
+    await prisma.$transaction(async (tx) => {
+      await tx.clientProductPrice.deleteMany({ where: { clientId, manufacturerId } });
+      await tx.clientPriceHistory.deleteMany({ where: { clientId, manufacturerId } });
+      await tx.client.delete({ where: { id: clientId } });
+    });
 
     res.json({ message: 'Client deleted successfully', deleted: true });
   } catch (error) {

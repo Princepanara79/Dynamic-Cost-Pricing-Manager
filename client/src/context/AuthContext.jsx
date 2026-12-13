@@ -1,40 +1,43 @@
 import React, { createContext, useState, useEffect } from 'react';
-import api from '../services/api';
+import api, { setAccessToken, restoreAuthSession } from '../services/api';
 import { toast } from 'react-hot-toast';
 
 export const AuthContext = createContext();
 
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
-  const [token, setToken] = useState(localStorage.getItem('token'));
+  const [token, setToken] = useState(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    const checkAuth = async () => {
-      if (token) {
-        try {
-          const res = await api.get('/auth/me');
-          setUser(res.data.user);
-        } catch (err) {
-          console.error("Auth check failed:", err);
-          setToken(null);
-          setUser(null);
-          localStorage.removeItem('token');
-        }
+    // Remove any legacy localStorage token from earlier versions
+    localStorage.removeItem('token');
+
+    const restoreSession = async () => {
+      try {
+        const data = await restoreAuthSession();
+        const newToken = data.accessToken || data.token;
+        setAccessToken(newToken);
+        setToken(newToken);
+        setUser(data.user);
+      } catch {
+        setAccessToken(null);
+        setToken(null);
+        setUser(null);
+      } finally {
+        setLoading(false);
       }
-      setLoading(false);
     };
-    checkAuth();
+    restoreSession();
   }, []);
 
   const login = async (email, password) => {
     try {
       const res = await api.post('/auth/login', { email, password });
-      const { token: newToken, user: userData } = res.data;
-      
+      const newToken = res.data.accessToken || res.data.token;
+      setAccessToken(newToken);
       setToken(newToken);
-      localStorage.setItem('token', newToken);
-      setUser(userData);
+      setUser(res.data.user);
       return true;
     } catch (err) {
       console.error(err);
@@ -46,11 +49,10 @@ export const AuthProvider = ({ children }) => {
   const register = async (name, email, password, companyName) => {
     try {
       const res = await api.post('/auth/register', { name, email, password, companyName });
-      const { token: newToken, user: userData } = res.data;
-      
+      const newToken = res.data.accessToken || res.data.token;
+      setAccessToken(newToken);
       setToken(newToken);
-      localStorage.setItem('token', newToken);
-      setUser(userData);
+      setUser(res.data.user);
       return true;
     } catch (err) {
       console.error(err);
@@ -59,10 +61,16 @@ export const AuthProvider = ({ children }) => {
     }
   };
 
-  const logout = () => {
-    setToken(null);
-    setUser(null);
-    localStorage.removeItem('token');
+  const logout = async () => {
+    try {
+      await api.post('/auth/logout');
+    } catch {
+      // Ignore network errors on logout
+    } finally {
+      setAccessToken(null);
+      setToken(null);
+      setUser(null);
+    }
   };
 
   const isAuthenticated = !!token && !!user;

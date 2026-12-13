@@ -1,6 +1,10 @@
 const prisma = require('../lib/prisma');
+const CostCalculationService = require('../lib/CostCalculationService');
 const { toDecimal } = require('../utils/decimalUtils');
 const { getTenantContext } = require('../middleware/auth');
+const { parsePositiveInt, sanitizeSortBy, parseDecimalInput, parseValidDate } = require('../utils/validation');
+
+const ALLOWED_SALE_SORT_FIELDS = ['date', 'quantity', 'sellingPrice', 'revenue', 'profit', 'createdAt'];
 
 // GET /api/sales
 const getSales = async (req, res, next) => {
@@ -9,8 +13,8 @@ const getSales = async (req, res, next) => {
     const { clientId, productId, startDate, endDate, search, sortBy = 'date', sortOrder = 'desc' } = req.query;
 
     const where = { manufacturerId };
-    if (clientId) where.clientId = Number(clientId);
-    if (productId) where.productId = Number(productId);
+    if (clientId) where.clientId = parsePositiveInt(clientId, 'clientId');
+    if (productId) where.productId = parsePositiveInt(productId, 'productId');
 
     if (startDate || endDate) {
       where.date = {};
@@ -27,9 +31,11 @@ const getSales = async (req, res, next) => {
       ];
     }
 
+    const safeSortBy = sanitizeSortBy(sortBy, ALLOWED_SALE_SORT_FIELDS, 'date');
+
     const sales = await prisma.sale.findMany({
       where,
-      orderBy: { [sortBy]: sortOrder.toLowerCase() === 'asc' ? 'asc' : 'desc' },
+      orderBy: { [safeSortBy]: sortOrder.toLowerCase() === 'asc' ? 'asc' : 'desc' },
       include: {
         client: true,
         product: true,
@@ -70,87 +76,139 @@ const createSale = async (req, res, next) => {
     const { manufacturerId, userId } = getTenantContext(req);
     const { clientId, productId, quantity, sellingPrice, date, notes } = req.body;
 
-    if (!clientId || !productId || !quantity || Number(quantity) <= 0) {
-      return res.status(400).json({ error: 'Client, Product, and valid quantity (> 0) are required' });
-    }
+    const parsedClientId = parsePositiveInt(clientId, 'clientId');
+    const parsedProductId = parsePositiveInt(productId, 'productId');
+    const saleQtyInput = parseDecimalInput(quantity, 'quantity', { required: true, min: 0, allowZero: false });
+    const parsedSellingPriceInput = parseDecimalInput(sellingPrice, 'sellingPrice', { required: false, min: 0 });
+    const saleDate = parseValidDate(date, 'date') || new Date();
 
-    const product = await prisma.product.findFirst({ 
-      where: { id: Number(productId), manufacturerId } 
-    });
-    if (!product) {
-      return res.status(404).json({ error: 'Product not found or access denied' });
-    }
+    const { sale, qty, unitSellingPrice, unitCostAtSale, revenue, totalCost, profit, profitMargin } = await prisma.$transaction(async (tx) => {
+      await CostCalculationService.acquireTenantCostLock(tx, manufacturerId);
+      const product = await tx.product.findFirst({
+        where: { id: parsedProductId, manufacturerId }
+      });
+      if (!product) {
+        const err = new Error('Product not found or access denied');
+        err.statusCode = 404;
+        throw err;
+      }
 
-    const client = await prisma.client.findFirst({ 
-      where: { id: Number(clientId), manufacturerId } 
-    });
-    if (!client) {
-      return res.status(404).json({ error: 'Client not found or access denied' });
-    }
+      const client = await tx.client.findFirst({
+        where: { id: parsedClientId, manufacturerId }
+      });
+      if (!client) {
+        const err = new Error('Client not found or access denied');
+        err.statusCode = 404;
+        throw err;
+      }
 
-    // Determine selling price: user specified > client price override > recommended price
-    let unitSellingPrice = sellingPrice !== undefined && sellingPrice !== null && !isNaN(Number(sellingPrice))
-      ? toDecimal(sellingPrice)
-      : null;
+      // Determine selling price: user specified > client price override > recommended price
+      let resolvedSellingPrice = parsedSellingPriceInput;
 
-    if (!unitSellingPrice) {
-      const clientPrice = await prisma.clientProductPrice.findUnique({
-        where: {
-          clientId_productId: {
-            clientId: Number(clientId),
-            productId: Number(productId)
+      if (!resolvedSellingPrice) {
+        const clientPrice = await tx.clientProductPrice.findFirst({
+          where: {
+            clientId: parsedClientId,
+            productId: parsedProductId,
+            manufacturerId,
+            isActive: true
           }
+        });
+
+        if (clientPrice) {
+          resolvedSellingPrice = toDecimal(clientPrice.sellingPrice);
+        } else {
+          resolvedSellingPrice =
+            product.givenSellingPrice !== null && product.givenSellingPrice !== undefined
+              ? toDecimal(product.givenSellingPrice)
+              : toDecimal(product.recommendedSellingPrice);
+        }
+      }
+
+      const saleQty = saleQtyInput;
+
+      // Resolve historical manufacturing cost effective at saleDate
+      let lockedCostAtSale = toDecimal(product.manufacturingCost);
+      if (date) {
+        const productCreatedDay = new Date(product.createdAt.toISOString().slice(0, 10));
+        const saleDay = new Date(saleDate.toISOString().slice(0, 10));
+        if (saleDay < productCreatedDay) {
+          const err = new Error('Sale date cannot precede product creation date');
+          err.statusCode = 400;
+          throw err;
+        }
+
+        const firstChangeAfterSale = await tx.costChangeHistory.findFirst({
+          where: {
+            productId: parsedProductId,
+            manufacturerId,
+            changedAt: { gt: saleDate }
+          },
+          orderBy: { changedAt: 'asc' }
+        });
+
+        if (firstChangeAfterSale) {
+          lockedCostAtSale = toDecimal(firstChangeAfterSale.previousCost);
+        } else if (
+          product.lastRecalculatedAt &&
+          new Date(product.lastRecalculatedAt.toISOString().slice(0, 10)) > saleDay
+        ) {
+          // Product cost was recalculated on a later calendar day without a cost history record
+          const err = new Error('Historical manufacturing cost is unavailable for the requested backdated sale date');
+          err.statusCode = 400;
+          throw err;
+        }
+      }
+      const saleRevenue = saleQty.times(resolvedSellingPrice);
+      const saleTotalCost = saleQty.times(lockedCostAtSale);
+      const saleProfit = saleRevenue.minus(saleTotalCost);
+      const saleProfitMargin = saleRevenue.greaterThan(0)
+        ? saleProfit.dividedBy(saleRevenue).times(100)
+        : toDecimal(0);
+
+      const createdSale = await tx.sale.create({
+        data: {
+          manufacturerId,
+          date: saleDate,
+          clientId: parsedClientId,
+          productId: parsedProductId,
+          quantity: saleQty,
+          sellingPrice: resolvedSellingPrice,
+          costAtSale: lockedCostAtSale,
+          revenue: saleRevenue,
+          totalCost: saleTotalCost,
+          profit: saleProfit,
+          profitMargin: saleProfitMargin,
+          notes,
+          userId
+        },
+        include: {
+          client: true,
+          product: true
         }
       });
 
-      if (clientPrice) {
-        unitSellingPrice = toDecimal(clientPrice.sellingPrice);
-      } else {
-        unitSellingPrice = product.givenSellingPrice
-          ? toDecimal(product.givenSellingPrice)
-          : toDecimal(product.recommendedSellingPrice);
-      }
-    }
+      await tx.auditLog.create({
+        data: {
+          manufacturerId,
+          userId,
+          action: 'RECORD_SALE',
+          entity: 'Sale',
+          entityId: createdSale.id,
+          details: `Sold ${saleQty.toNumber()} units of ${product.name} to ${client.name} at ₹${resolvedSellingPrice.toFixed(2)}/unit (Cost locked: ₹${lockedCostAtSale.toFixed(2)}/unit)`
+        }
+      });
 
-    const qty = toDecimal(quantity);
-    // Locked current cost snapshot at time of sale
-    const unitCostAtSale = toDecimal(product.manufacturingCost);
-    const revenue = qty.times(unitSellingPrice);
-    const totalCost = qty.times(unitCostAtSale);
-    const profit = revenue.minus(totalCost);
-    const profitMargin = revenue.greaterThan(0) ? profit.dividedBy(revenue).times(100) : toDecimal(0);
-
-    const sale = await prisma.sale.create({
-      data: {
-        manufacturerId,
-        date: date ? new Date(date) : new Date(),
-        clientId: Number(clientId),
-        productId: Number(productId),
-        quantity: qty,
-        sellingPrice: unitSellingPrice,
-        costAtSale: unitCostAtSale,
-        revenue,
-        totalCost,
-        profit,
-        profitMargin,
-        notes,
-        userId
-      },
-      include: {
-        client: true,
-        product: true
-      }
-    });
-
-    await prisma.auditLog.create({
-      data: {
-        manufacturerId,
-        userId,
-        action: 'RECORD_SALE',
-        entity: 'Sale',
-        entityId: sale.id,
-        details: `Sold ${qty.toNumber()} units of ${product.name} to ${client.name} at ₹${unitSellingPrice.toFixed(2)}/unit (Cost locked: ₹${unitCostAtSale.toFixed(2)}/unit)`
-      }
+      return {
+        sale: createdSale,
+        qty: saleQty,
+        unitSellingPrice: resolvedSellingPrice,
+        unitCostAtSale: lockedCostAtSale,
+        revenue: saleRevenue,
+        totalCost: saleTotalCost,
+        profit: saleProfit,
+        profitMargin: saleProfitMargin
+      };
     });
 
     res.status(201).json({

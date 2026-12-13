@@ -10,7 +10,12 @@ const jsonToCsv = (items, fields) => {
       let val = item[f.key];
       if (val === null || val === undefined) val = '';
       if (typeof val === 'number') val = val.toFixed(2);
-      return `"${val.toString().replace(/"/g, '""')}"`;
+      let str = val.toString();
+      // Mitigate CSV formula injection (=, +, -, @, tab, CR)
+      if (/^[=+\-@\t\r]/.test(str)) {
+        str = `'${str}`;
+      }
+      return `"${str.replace(/"/g, '""')}"`;
     }).join(',');
   });
   return [header, ...rows].join('\r\n');

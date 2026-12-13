@@ -17,7 +17,7 @@ const UNIT_CONVERSIONS = {
 
 // Client-side quick calculation helper for instantaneous typing preview
 const calculateLineCost = (quantity, usageUnit, materialRate, materialUnit) => {
-  const { t } = useTranslation();
+// removed invalid hook call from calculateLineCost
   const q = Number(quantity) || 0;
   const r = Number(materialRate) || 0;
   if (q <= 0 || r <= 0) return 0;
@@ -34,6 +34,7 @@ const calculateLineCost = (quantity, usageUnit, materialRate, materialUnit) => {
 };
 
 const ComponentForm = () => {
+  const { t } = useTranslation();
   const { id } = useParams();
   const isEdit = Boolean(id);
   const navigate = useNavigate();
@@ -327,7 +328,7 @@ const ComponentForm = () => {
                       <td className="py-2.5 px-4">
                         <input
                           type="number"
-                          step="0.001"
+                          step="any"
                           min="0.0001"
                           required
                           value={row.quantity}

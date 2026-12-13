@@ -51,7 +51,7 @@ const ProductForm = () => {
 
   // Step 4: Multi-Level Packaging
   const [packagingConfigs, setPackagingConfigs] = useState([
-    { name: 'Master Shipping Crate', level: 0, unitCost: '0', unitsPerParent: 1, productsPerUnit: 1 }
+    { name: 'Master Shipping Crate', level: 0, parentIndex: null, unitCost: '0', unitsPerParent: 1, productsPerUnit: 1 }
   ]);
 
   // Step 5: Wastage & Pricing
@@ -97,9 +97,11 @@ const ProductForm = () => {
           setGivenSellingPrice(prod.givenSellingPrice?.toString() || '');
 
           if (prod.packagingConfigs && prod.packagingConfigs.length > 0) {
+            const idToIdx = new Map(prod.packagingConfigs.map((p, idx) => [p.id, idx]));
             setPackagingConfigs(prod.packagingConfigs.map(pkg => ({
               name: pkg.name,
               level: pkg.level,
+              parentIndex: pkg.parentId && idToIdx.has(pkg.parentId) ? idToIdx.get(pkg.parentId) : null,
               unitCost: pkg.unitCost?.toString() || '0',
               unitsPerParent: pkg.unitsPerParent || 1,
               productsPerUnit: pkg.productsPerUnit || 1
@@ -135,7 +137,7 @@ const ProductForm = () => {
     const unitsPerParent = Number(pkg.unitsPerParent) || 1;
     const prodsPerUnit = Number(pkg.productsPerUnit) || 1;
     if (prodsPerUnit > 0) {
-      packagingCostPerProduct += (cost * unitsPerParent) / prodsPerUnit;
+      packagingCostPerProduct += cost / prodsPerUnit;
     } else {
       packagingCostPerProduct += cost;
     }
@@ -194,12 +196,21 @@ const ProductForm = () => {
   const handleAddPackagingRow = () => {
     setPackagingConfigs([
       ...packagingConfigs,
-      { name: 'Box / Wrapping', level: packagingConfigs.length, unitCost: '0', unitsPerParent: 1, productsPerUnit: 1 }
+      { name: 'Box / Wrapping', level: packagingConfigs.length, parentIndex: null, unitCost: '0', unitsPerParent: 1, productsPerUnit: 1 }
     ]);
   };
 
   const handleRemovePackagingRow = (index) => {
-    setPackagingConfigs(packagingConfigs.filter((_, i) => i !== index));
+    setPackagingConfigs(
+      packagingConfigs
+        .filter((_, i) => i !== index)
+        .map(pkg => {
+          if (pkg.parentIndex === null || pkg.parentIndex === undefined) return pkg;
+          if (pkg.parentIndex === index) return { ...pkg, parentIndex: null };
+          if (pkg.parentIndex > index) return { ...pkg, parentIndex: pkg.parentIndex - 1 };
+          return pkg;
+        })
+    );
   };
 
   const handleNextStep = () => {
@@ -248,6 +259,7 @@ const ProductForm = () => {
         packagingConfigs: packagingConfigs.map(pkg => ({
           name: pkg.name,
           level: pkg.level,
+          parentIndex: pkg.parentIndex !== null && pkg.parentIndex !== undefined && pkg.parentIndex !== '' ? Number(pkg.parentIndex) : null,
           unitCost: Number(pkg.unitCost) || 0,
           unitsPerParent: Number(pkg.unitsPerParent) || 1,
           productsPerUnit: Number(pkg.productsPerUnit) || 1
@@ -675,7 +687,7 @@ const ProductForm = () => {
 
             <div className="space-y-3">
               {packagingConfigs.map((pkg, idx) => (
-                <div key={idx} className="bg-gray-50 p-4 rounded-xl border border-gray-200 grid grid-cols-1 sm:grid-cols-4 gap-3 items-center">
+                <div key={idx} className="bg-gray-50 p-4 rounded-xl border border-gray-200 grid grid-cols-1 sm:grid-cols-6 gap-3 items-center">
                   <div className="sm:col-span-1">
                     <label className="block text-xs font-semibold text-gray-600 uppercase mb-1">Packaging Name</label>
                     <input
@@ -689,6 +701,28 @@ const ProductForm = () => {
                       placeholder="e.g. Master Carton, Box"
                       className="w-full px-3 py-2 bg-white border border-gray-300 rounded-lg text-sm text-gray-900 font-medium"
                     />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-600 uppercase mb-1">Parent Packaging</label>
+                    <select
+                      value={pkg.parentIndex !== null && pkg.parentIndex !== undefined ? String(pkg.parentIndex) : ''}
+                      onChange={(e) => {
+                        const updated = [...packagingConfigs];
+                        updated[idx].parentIndex = e.target.value === '' ? null : Number(e.target.value);
+                        setPackagingConfigs(updated);
+                      }}
+                      className="w-full px-3 py-2 bg-white border border-gray-300 rounded-lg text-sm text-gray-900 font-medium"
+                    >
+                      <option value="">None (Top Level)</option>
+                      {packagingConfigs.map((other, otherIdx) => (
+                        otherIdx !== idx && (
+                          <option key={otherIdx} value={otherIdx}>
+                            {other.name || `Row #${otherIdx + 1}`}
+                          </option>
+                        )
+                      ))}
+                    </select>
                   </div>
 
                   <div>
@@ -708,7 +742,23 @@ const ProductForm = () => {
                   </div>
 
                   <div>
-                    <label className="block text-xs font-semibold text-gray-600 uppercase mb-1">Products Contained</label>
+                    <label className="block text-xs font-semibold text-gray-600 uppercase mb-1">Units / Parent</label>
+                    <input
+                      type="number"
+                      min="1"
+                      step="1"
+                      value={pkg.unitsPerParent}
+                      onChange={(e) => {
+                        const updated = [...packagingConfigs];
+                        updated[idx].unitsPerParent = e.target.value;
+                        setPackagingConfigs(updated);
+                      }}
+                      className="w-full px-3 py-2 bg-white border border-gray-300 rounded-lg text-sm text-right font-bold text-gray-900"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-600 uppercase mb-1">Products / Unit</label>
                     <input
                       type="number"
                       min="1"
