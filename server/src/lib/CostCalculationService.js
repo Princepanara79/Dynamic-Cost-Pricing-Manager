@@ -1,4 +1,5 @@
 const { Decimal } = require('decimal.js');
+const { Prisma } = require('@prisma/client');
 const prisma = require('./prisma');
 const {
   toDecimal,
@@ -9,7 +10,7 @@ const {
   calculatePercentageChange
 } = require('../utils/decimalUtils');
 const { calculateMaterialCost } = require('../utils/unitConversion');
-const { ValidationError } = require('../utils/validation');
+const { ValidationError, parseDecimalInput } = require('../utils/validation');
 
 class CostCalculationService {
   /**
@@ -450,22 +451,11 @@ class CostCalculationService {
         components: {
           include: {
             component: {
-              include: {
-                materials: {
-                  include: {
-                    rawMaterial: true
-                  }
-                }
-              }
+              select: { id: true, currentCost: true }
             }
           }
         },
-        packagingConfig: true,
-        clientPrices: {
-          include: {
-            client: true
-          }
-        }
+        packagingConfig: true
       }
     });
   }
@@ -635,11 +625,45 @@ class CostCalculationService {
   }
 
   /**
-   * Recalculate all active products using any of componentIds inside an active transaction
+   * Execute chunked parameterized batch UPDATE helper inside an active transaction
    */
-  static async recalculateAffectedProductsInsideTx(tx, componentIds, manufacturerId, now, reason, triggerMaterialId = null) {
+  static async batchExecuteChunks(items, chunkSize, fn) {
+    for (let i = 0; i < items.length; i += chunkSize) {
+      await fn(items.slice(i, i + chunkSize));
+    }
+  }
+
+  /**
+   * Recalculate all active products using any of componentIds inside an active transaction (batched)
+   */
+  static async recalculateAffectedProductsInsideTx(
+    tx,
+    componentIds,
+    manufacturerId,
+    now,
+    reason,
+    triggerMaterialId = null,
+    freshComponentCostMap = null
+  ) {
     const affectedProducts = await this.findAffectedProducts(componentIds, manufacturerId, tx);
+    if (affectedProducts.length === 0) return [];
+
+    // Build component cost map if not provided (1 query instead of N per-product queries)
+    let compCostMap = freshComponentCostMap;
+    if (!compCostMap) {
+      const allCompIds = [...new Set(affectedProducts.flatMap(p => p.components.map(pc => pc.componentId)))];
+      const comps = await tx.component.findMany({
+        where: { id: { in: allCompIds }, manufacturerId },
+        select: { id: true, currentCost: true }
+      });
+      compCostMap = new Map(comps.map(c => [c.id, toDecimal(c.currentCost)]));
+    }
+
+    const pcUpdates = [];
+    const prodUpdates = [];
+    const historyRows = [];
     const updatedProducts = [];
+    const prodNewCostMap = new Map();
 
     for (const prod of affectedProducts) {
       const oldMfgCost = toDecimal(prod.manufacturingCost);
@@ -647,17 +671,11 @@ class CostCalculationService {
 
       let newProdMatCost = new Decimal(0);
       for (const pc of prod.components) {
-        const freshComp = await tx.component.findFirst({
-          where: { id: pc.componentId, manufacturerId }
-        });
-        const compCost = toDecimal(freshComp.currentCost);
+        const compCost = compCostMap.has(pc.componentId)
+          ? compCostMap.get(pc.componentId)
+          : toDecimal(pc.component.currentCost);
         const lineCost = toDecimal(pc.quantity).times(compCost);
-
-        await tx.productComponent.update({
-          where: { id: pc.id },
-          data: { cost: lineCost }
-        });
-
+        pcUpdates.push({ id: pc.id, cost: lineCost.toFixed(4) });
         newProdMatCost = newProdMatCost.plus(lineCost);
       }
 
@@ -688,38 +706,31 @@ class CostCalculationService {
       });
 
       const newRecPrice = pricingResult.sellingPrice;
+      prodNewCostMap.set(prod.id, newMfgCost);
 
-      await tx.product.update({
-        where: { id: prod.id },
-        data: {
-          materialCost: mfgResult.materialCost,
-          wastageCost: mfgResult.wastageCost,
-          packagingCost: mfgResult.packagingCost,
-          manufacturingCost: newMfgCost,
-          previousManufacturingCost: oldMfgCost,
-          recommendedSellingPrice: newRecPrice,
-          lastRecalculatedAt: now,
-          updatedAt: now
-        }
+      prodUpdates.push({
+        id: prod.id,
+        materialCost: mfgResult.materialCost.toFixed(4),
+        wastageCost: mfgResult.wastageCost.toFixed(4),
+        packagingCost: mfgResult.packagingCost.toFixed(4),
+        manufacturingCost: newMfgCost.toFixed(4),
+        previousManufacturingCost: oldMfgCost.toFixed(4),
+        recommendedSellingPrice: newRecPrice.toFixed(2)
       });
 
-      await tx.costChangeHistory.create({
-        data: {
-          productId: prod.id,
-          manufacturerId,
-          previousCost: oldMfgCost,
-          newCost: newMfgCost,
-          difference: costDiff,
-          differencePct: costDiffPct,
-          previousRecommendedPrice: oldRecPrice,
-          newRecommendedPrice: newRecPrice,
-          reason,
-          triggerMaterialId: triggerMaterialId ? Number(triggerMaterialId) : null,
-          changedAt: now
-        }
+      historyRows.push({
+        productId: prod.id,
+        manufacturerId,
+        previousCost: oldMfgCost,
+        newCost: newMfgCost,
+        difference: costDiff,
+        differencePct: costDiffPct,
+        previousRecommendedPrice: oldRecPrice,
+        newRecommendedPrice: newRecPrice,
+        reason,
+        triggerMaterialId: triggerMaterialId ? Number(triggerMaterialId) : null,
+        changedAt: now
       });
-
-      await this.syncClientProductPricesInsideTx(tx, prod.id, newMfgCost, manufacturerId, now);
 
       updatedProducts.push({
         id: prod.id,
@@ -731,6 +742,77 @@ class CostCalculationService {
         costDifferencePct: costDiffPct.toDecimalPlaces(2).toNumber(),
         oldRecommendedSellingPrice: oldRecPrice.toDecimalPlaces(2).toNumber(),
         newRecommendedSellingPrice: newRecPrice.toDecimalPlaces(2).toNumber()
+      });
+    }
+
+    // Batch update product_components
+    await this.batchExecuteChunks(pcUpdates, 500, async (chunk) => {
+      const values = Prisma.join(chunk.map(r => Prisma.sql`(${r.id}::int, ${r.cost}::numeric)`));
+      await tx.$executeRaw`
+        UPDATE product_components AS pc
+        SET cost = v.cost
+        FROM (VALUES ${values}) AS v(id, cost)
+        WHERE pc.id = v.id
+      `;
+    });
+
+    // Batch update products
+    await this.batchExecuteChunks(prodUpdates, 500, async (chunk) => {
+      const values = Prisma.join(
+        chunk.map(r => Prisma.sql`(${r.id}::int, ${r.materialCost}::numeric, ${r.wastageCost}::numeric, ${r.packagingCost}::numeric, ${r.manufacturingCost}::numeric, ${r.previousManufacturingCost}::numeric, ${r.recommendedSellingPrice}::numeric)`)
+      );
+      await tx.$executeRaw`
+        UPDATE products AS p
+        SET
+          "materialCost" = v.mat_cost,
+          "wastageCost" = v.wst_cost,
+          "packagingCost" = v.pkg_cost,
+          "manufacturingCost" = v.mfg_cost,
+          "previousManufacturingCost" = v.prev_mfg_cost,
+          "recommendedSellingPrice" = v.rec_price,
+          "lastRecalculatedAt" = ${now}::timestamptz,
+          "updatedAt" = ${now}::timestamptz
+        FROM (VALUES ${values}) AS v(id, mat_cost, wst_cost, pkg_cost, mfg_cost, prev_mfg_cost, rec_price)
+        WHERE p.id = v.id AND p."manufacturerId" = ${Number(manufacturerId)}::int
+      `;
+    });
+
+    // Batch insert cost_change_history
+    await tx.costChangeHistory.createMany({ data: historyRows });
+
+    // Batch fetch and update client_product_prices
+    const affectedProdIds = affectedProducts.map(p => p.id);
+    const clientPrices = await tx.clientProductPrice.findMany({
+      where: { productId: { in: affectedProdIds }, manufacturerId },
+      select: { id: true, productId: true, sellingPrice: true }
+    });
+
+    if (clientPrices.length > 0) {
+      const cpUpdates = clientPrices.map(cp => {
+        const newMfgCost = prodNewCostMap.get(cp.productId);
+        const { profit, markup, profitMargin } = this.calculateClientPriceMetrics(cp.sellingPrice, newMfgCost);
+        return {
+          id: cp.id,
+          profit: profit.toFixed(4),
+          markup: markup.toFixed(4),
+          profitMargin: profitMargin.toFixed(4)
+        };
+      });
+
+      await this.batchExecuteChunks(cpUpdates, 500, async (chunk) => {
+        const values = Prisma.join(
+          chunk.map(r => Prisma.sql`(${r.id}::int, ${r.profit}::numeric, ${r.markup}::numeric, ${r.profitMargin}::numeric)`)
+        );
+        await tx.$executeRaw`
+          UPDATE client_product_prices AS cpp
+          SET
+            profit = v.profit,
+            markup = v.markup,
+            "profitMargin" = v.margin,
+            "updatedAt" = ${now}::timestamptz
+          FROM (VALUES ${values}) AS v(id, profit, markup, margin)
+          WHERE cpp.id = v.id AND cpp."manufacturerId" = ${Number(manufacturerId)}::int
+        `;
       });
     }
 
@@ -796,9 +878,12 @@ class CostCalculationService {
         }
       });
 
-      // 2. Find and recalculate affected components inside transaction
+      // 2. Find and recalculate affected components inside transaction (batched)
       const affectedComponents = await this.findAffectedComponents(materialId, manufacturerId, tx);
       const updatedComponents = [];
+      const cmUpdates = [];
+      const compUpdates = [];
+      const freshComponentCostMap = new Map();
 
       for (const comp of affectedComponents) {
         const oldCompCost = toDecimal(comp.currentCost);
@@ -809,24 +894,17 @@ class CostCalculationService {
             ? targetNewPrice
             : toDecimal(cm.rawMaterial.currentPrice);
           const lineCost = this.calculateRawMaterialCost(cm.quantity, cm.unit, rate, cm.rawMaterial.unit);
-
-          await tx.componentMaterial.update({
-            where: { id: cm.id },
-            data: { cost: lineCost }
-          });
-
+          cmUpdates.push({ id: cm.id, cost: lineCost.toFixed(4) });
           newCompMatCost = newCompMatCost.plus(lineCost);
         }
 
         const newTotalCompCost = newCompMatCost.plus(toDecimal(comp.additionalCost));
+        freshComponentCostMap.set(comp.id, newTotalCompCost);
 
-        await tx.component.update({
-          where: { id: comp.id },
-          data: {
-            previousCost: oldCompCost,
-            currentCost: newTotalCompCost,
-            updatedAt: now
-          }
+        compUpdates.push({
+          id: comp.id,
+          previousCost: oldCompCost.toFixed(4),
+          currentCost: newTotalCompCost.toFixed(4)
         });
 
         updatedComponents.push({
@@ -837,7 +915,36 @@ class CostCalculationService {
         });
       }
 
-      // 3. Find and recalculate affected products inside transaction
+      if (cmUpdates.length > 0) {
+        await this.batchExecuteChunks(cmUpdates, 500, async (chunk) => {
+          const values = Prisma.join(chunk.map(r => Prisma.sql`(${r.id}::int, ${r.cost}::numeric)`));
+          await tx.$executeRaw`
+            UPDATE component_materials AS cm
+            SET cost = v.cost
+            FROM (VALUES ${values}) AS v(id, cost)
+            WHERE cm.id = v.id
+          `;
+        });
+      }
+
+      if (compUpdates.length > 0) {
+        await this.batchExecuteChunks(compUpdates, 500, async (chunk) => {
+          const values = Prisma.join(
+            chunk.map(r => Prisma.sql`(${r.id}::int, ${r.previousCost}::numeric, ${r.currentCost}::numeric)`)
+          );
+          await tx.$executeRaw`
+            UPDATE components AS c
+            SET
+              "previousCost" = v.prev_cost,
+              "currentCost" = v.curr_cost,
+              "updatedAt" = ${now}::timestamptz
+            FROM (VALUES ${values}) AS v(id, prev_cost, curr_cost)
+            WHERE c.id = v.id AND c."manufacturerId" = ${Number(manufacturerId)}::int
+          `;
+        });
+      }
+
+      // 3. Find and recalculate affected products inside transaction (batched)
       const componentIds = affectedComponents.map(c => c.id);
       const updatedProducts = await this.recalculateAffectedProductsInsideTx(
         tx,
@@ -845,7 +952,8 @@ class CostCalculationService {
         manufacturerId,
         now,
         reason,
-        materialId
+        materialId,
+        freshComponentCostMap
       );
 
       // 4. Record Audit Log inside transaction
@@ -876,6 +984,326 @@ class CostCalculationService {
         affectedProducts: updatedProducts
       };
     }, { maxWait: 10000, timeout: 30000 });
+  }
+
+  /**
+   * Authoritative calculation for client-specific profitability metrics
+   */
+  static calculateClientPriceMetrics(sellingPrice, manufacturingCost) {
+    const price = toDecimal(sellingPrice);
+    const cost = toDecimal(manufacturingCost);
+    const profit = price.minus(cost);
+    const markup = cost.greaterThan(0) ? profit.dividedBy(cost).times(100) : new Decimal(0);
+    const profitMargin = price.greaterThan(0) ? profit.dividedBy(price).times(100) : new Decimal(0);
+    return { profit, markup, profitMargin };
+  }
+
+  /**
+   * Authoritative calculation for sale revenue, totalCost, profit and profitMargin
+   */
+  static calculateSaleFinancials(quantity, sellingPrice, costAtSale) {
+    const qty = toDecimal(quantity);
+    const unitPrice = toDecimal(sellingPrice);
+    const unitCost = toDecimal(costAtSale);
+    const revenue = qty.times(unitPrice);
+    const totalCost = qty.times(unitCost);
+    const profit = revenue.minus(totalCost);
+    const profitMargin = revenue.greaterThan(0) ? profit.dividedBy(revenue).times(100) : new Decimal(0);
+    return { revenue, totalCost, profit, profitMargin };
+  }
+
+  /**
+   * Resolve manufacturing cost effective at a given saleDate inside an active transaction
+   */
+  static async resolveHistoricalCostAtSale(tx, product, manufacturerId, saleDate, hasExplicitDate) {
+    let lockedCostAtSale = toDecimal(product.manufacturingCost);
+    if (!hasExplicitDate) return lockedCostAtSale;
+
+    const productCreatedDay = new Date(product.createdAt.toISOString().slice(0, 10));
+    const saleDay = new Date(saleDate.toISOString().slice(0, 10));
+    if (saleDay < productCreatedDay) {
+      const err = new Error('Sale date cannot precede product creation date');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const firstChangeAfterSale = await tx.costChangeHistory.findFirst({
+      where: {
+        productId: product.id,
+        manufacturerId,
+        changedAt: { gt: saleDate }
+      },
+      orderBy: { changedAt: 'asc' }
+    });
+
+    if (firstChangeAfterSale) {
+      return toDecimal(firstChangeAfterSale.previousCost);
+    }
+
+    if (
+      product.lastRecalculatedAt &&
+      new Date(product.lastRecalculatedAt.toISOString().slice(0, 10)) > saleDay
+    ) {
+      const err = new Error('Historical manufacturing cost is unavailable for the requested backdated sale date');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    return lockedCostAtSale;
+  }
+
+  /**
+   * Build validated component material rows and total material cost
+   */
+  static buildComponentMaterialsData(materials, rmMap, componentId = null) {
+    const calculatedMaterials = [];
+    let totalMaterialCost = new Decimal(0);
+
+    for (const item of materials) {
+      const rm = rmMap.get(Number(item.rawMaterialId));
+      if (!rm) {
+        throw new ValidationError(`Raw material #${item.rawMaterialId} not found`);
+      }
+      const qty = parseDecimalInput(item.quantity, `quantity for '${rm.name}'`, {
+        required: true,
+        min: 0,
+        allowZero: false
+      });
+      const unit = (item.unit || rm.unit).toLowerCase();
+      const lineCost = this.calculateRawMaterialCost(qty, unit, toDecimal(rm.currentPrice), rm.unit);
+      totalMaterialCost = totalMaterialCost.plus(lineCost);
+
+      const row = {
+        rawMaterialId: rm.id,
+        quantity: qty,
+        unit,
+        cost: lineCost
+      };
+      if (componentId !== null) row.componentId = Number(componentId);
+      calculatedMaterials.push(row);
+    }
+
+    return { calculatedMaterials, totalMaterialCost };
+  }
+
+  /**
+   * Build validated product component rows, manufacturing cost breakdown, and pricing
+   */
+  static buildProductCostingData({
+    components,
+    compMap,
+    packagingConfigs = [],
+    manualPackagingCost = 0,
+    labourCost = 0,
+    machineCost = 0,
+    manufacturingOverhead = 0,
+    otherCost = 0,
+    transportationCost = 0,
+    wastagePct = 0,
+    profitType = 'markup',
+    profitPercentage = 0,
+    givenSellingPrice = null,
+    productId = null
+  }) {
+    let calculatedProductMatCost = new Decimal(0);
+    const calculatedComponents = [];
+
+    for (const item of components) {
+      const comp = compMap.get(Number(item.componentId));
+      if (!comp) {
+        throw new ValidationError(`Component #${item.componentId} not found`);
+      }
+      const qty = parseDecimalInput(item.quantity ?? 1, `quantity for '${comp.name}'`, {
+        required: true,
+        min: 0,
+        allowZero: false
+      });
+      const lineCost = qty.times(toDecimal(comp.currentCost));
+      calculatedProductMatCost = calculatedProductMatCost.plus(lineCost);
+
+      const row = { componentId: comp.id, quantity: qty, cost: lineCost };
+      if (productId !== null) row.productId = Number(productId);
+      calculatedComponents.push(row);
+    }
+
+    let packagingCost = parseDecimalInput(manualPackagingCost, 'packagingCost', { defaultValue: 0, min: 0 });
+    if (packagingConfigs && packagingConfigs.length > 0) {
+      packagingCost = this.calculatePackagingCostPerProduct(packagingConfigs);
+    }
+
+    const mfgResult = this.calculateManufacturingCost({
+      materialCost: calculatedProductMatCost,
+      labourCost: parseDecimalInput(labourCost, 'labourCost', { defaultValue: 0, min: 0 }),
+      machineCost: parseDecimalInput(machineCost, 'machineCost', { defaultValue: 0, min: 0 }),
+      manufacturingOverhead: parseDecimalInput(manufacturingOverhead, 'manufacturingOverhead', { defaultValue: 0, min: 0 }),
+      otherCost: parseDecimalInput(otherCost, 'otherCost', { defaultValue: 0, min: 0 }),
+      packagingCost,
+      transportationCost: parseDecimalInput(transportationCost, 'transportationCost', { defaultValue: 0, min: 0 }),
+      wastagePct: parseDecimalInput(wastagePct, 'wastagePct', { defaultValue: 0, min: 0, max: 100 })
+    });
+
+    const validProfitPct = parseDecimalInput(profitPercentage, 'profitPercentage', { defaultValue: 0, min: 0 });
+    const parsedGivenPrice = parseDecimalInput(givenSellingPrice, 'givenSellingPrice', { required: false, min: 0 });
+
+    const pricing = this.calculatePricing({
+      cost: mfgResult.totalManufacturingCost,
+      profitType,
+      profitPercentage: validProfitPct,
+      givenSellingPrice: parsedGivenPrice
+    });
+
+    return {
+      calculatedComponents,
+      mfgResult,
+      pricing,
+      validProfitPct,
+      parsedGivenPrice
+    };
+  }
+
+  /**
+   * Simulate product cost and pricing without modifying the database
+   */
+  static simulateProductCost(product, overrides = {}) {
+    const {
+      rawMaterialPriceOverrides = {},
+      componentQuantityOverrides = {},
+      labourCost,
+      machineCost,
+      manufacturingOverhead,
+      otherCost,
+      packagingCost,
+      transportationCost,
+      wastagePct,
+      profitType,
+      profitPercentage,
+      givenSellingPrice
+    } = overrides;
+
+    const currentCost = toDecimal(product.manufacturingCost).toNumber();
+    const currentRecPrice = toDecimal(product.recommendedSellingPrice).toNumber();
+    const currentSellingPrice = product.givenSellingPrice !== null && product.givenSellingPrice !== undefined
+      ? toDecimal(product.givenSellingPrice).toNumber()
+      : currentRecPrice;
+    const currentProfit = currentSellingPrice - currentCost;
+    const currentMargin = currentSellingPrice > 0 ? (currentProfit / currentSellingPrice) * 100 : 0;
+
+    let simulatedMaterialCost = toDecimal(0);
+    const simulatedComponentsBreakdown = [];
+
+    for (const pc of product.components) {
+      const comp = pc.component;
+      const simQty = componentQuantityOverrides[comp.id] !== undefined
+        ? parseDecimalInput(componentQuantityOverrides[comp.id], `componentQuantityOverrides[${comp.id}]`, { required: true, min: 0, allowZero: false })
+        : toDecimal(pc.quantity);
+
+      let simCompMatCost = toDecimal(0);
+      for (const cm of comp.materials) {
+        const rate = rawMaterialPriceOverrides[cm.rawMaterialId] !== undefined
+          ? parseDecimalInput(rawMaterialPriceOverrides[cm.rawMaterialId], `rawMaterialPriceOverrides[${cm.rawMaterialId}]`, { required: true, min: 0 })
+          : toDecimal(cm.rawMaterial.currentPrice);
+
+        const lineCost = this.calculateRawMaterialCost(cm.quantity, cm.unit, rate, cm.rawMaterial.unit);
+        simCompMatCost = simCompMatCost.plus(lineCost);
+      }
+
+      const simTotalCompCost = simCompMatCost.plus(toDecimal(comp.additionalCost));
+      const simCompProductLineCost = simQty.times(simTotalCompCost);
+      simulatedMaterialCost = simulatedMaterialCost.plus(simCompProductLineCost);
+
+      simulatedComponentsBreakdown.push({
+        componentId: comp.id,
+        name: comp.name,
+        baselineQuantity: toDecimal(pc.quantity).toNumber(),
+        simulatedQuantity: simQty.toNumber(),
+        baselineUnitCost: toDecimal(comp.currentCost).toNumber(),
+        simulatedUnitCost: simTotalCompCost.toDecimalPlaces(2).toNumber(),
+        simulatedTotalCost: simCompProductLineCost.toDecimalPlaces(2).toNumber()
+      });
+    }
+
+    const simLabour = labourCost !== undefined ? parseDecimalInput(labourCost, 'labourCost', { required: true, min: 0 }) : toDecimal(product.labourCost);
+    const simMachine = machineCost !== undefined ? parseDecimalInput(machineCost, 'machineCost', { required: true, min: 0 }) : toDecimal(product.machineCost);
+    const simOverhead = manufacturingOverhead !== undefined ? parseDecimalInput(manufacturingOverhead, 'manufacturingOverhead', { required: true, min: 0 }) : toDecimal(product.manufacturingOverhead);
+    const simOther = otherCost !== undefined ? parseDecimalInput(otherCost, 'otherCost', { required: true, min: 0 }) : toDecimal(product.otherCost);
+    const simPackaging = packagingCost !== undefined
+      ? parseDecimalInput(packagingCost, 'packagingCost', { required: true, min: 0 })
+      : (product.packagingConfig?.length > 0
+        ? this.calculatePackagingCostPerProduct(product.packagingConfig)
+        : toDecimal(product.packagingCost));
+    const simTransportation = transportationCost !== undefined ? parseDecimalInput(transportationCost, 'transportationCost', { required: true, min: 0 }) : toDecimal(product.transportationCost);
+    const simWastagePct = wastagePct !== undefined ? parseDecimalInput(wastagePct, 'wastagePct', { required: true, min: 0, max: 100 }) : toDecimal(product.wastagePct);
+
+    const mfgResult = this.calculateManufacturingCost({
+      materialCost: simulatedMaterialCost,
+      labourCost: simLabour,
+      machineCost: simMachine,
+      manufacturingOverhead: simOverhead,
+      otherCost: simOther,
+      packagingCost: simPackaging,
+      transportationCost: simTransportation,
+      wastagePct: simWastagePct
+    });
+
+    const simProfitType = profitType || product.profitType;
+    const simProfitPct = profitPercentage !== undefined ? profitPercentage : toDecimal(product.profitPercentage).toNumber();
+    const simGivenPrice = givenSellingPrice !== undefined ? givenSellingPrice : product.givenSellingPrice;
+
+    const pricingResult = this.calculatePricing({
+      cost: mfgResult.totalManufacturingCost,
+      profitType: simProfitType,
+      profitPercentage: simProfitPct,
+      givenSellingPrice: simGivenPrice
+    });
+
+    const simCost = mfgResult.totalManufacturingCost.toNumber();
+    const simRecPrice = pricingResult.sellingPrice.toNumber();
+    const simSellPrice = simGivenPrice !== null && simGivenPrice !== undefined ? toDecimal(simGivenPrice).toNumber() : simRecPrice;
+    const simProfit = simSellPrice - simCost;
+    const simMargin = simSellPrice > 0 ? (simProfit / simSellPrice) * 100 : 0;
+    const costDiff = simCost - currentCost;
+    const costDiffPct = currentCost > 0 ? ((costDiff / currentCost) * 100) : 0;
+
+    return {
+      product: { id: product.id, name: product.name, sku: product.sku },
+      baseline: {
+        materialCost: toDecimal(product.materialCost).toNumber(),
+        labourCost: toDecimal(product.labourCost).toNumber(),
+        machineCost: toDecimal(product.machineCost).toNumber(),
+        manufacturingOverhead: toDecimal(product.manufacturingOverhead).toNumber(),
+        otherCost: toDecimal(product.otherCost).toNumber(),
+        packagingCost: toDecimal(product.packagingCost).toNumber(),
+        transportationCost: toDecimal(product.transportationCost).toNumber(),
+        wastageCost: toDecimal(product.wastageCost).toNumber(),
+        manufacturingCost: currentCost,
+        recommendedSellingPrice: currentRecPrice,
+        sellingPrice: currentSellingPrice,
+        profit: Number(currentProfit.toFixed(2)),
+        profitMargin: Number(currentMargin.toFixed(2))
+      },
+      simulated: {
+        materialCost: mfgResult.materialCost.toNumber(),
+        labourCost: mfgResult.labourCost.toNumber(),
+        machineCost: mfgResult.machineCost.toNumber(),
+        manufacturingOverhead: mfgResult.manufacturingOverhead.toNumber(),
+        otherCost: mfgResult.otherCost.toNumber(),
+        packagingCost: mfgResult.packagingCost.toNumber(),
+        transportationCost: mfgResult.transportationCost.toNumber(),
+        wastageCost: mfgResult.wastageCost.toNumber(),
+        manufacturingCost: simCost,
+        recommendedSellingPrice: simRecPrice,
+        sellingPrice: simSellPrice,
+        profit: Number(simProfit.toFixed(2)),
+        profitMargin: Number(simMargin.toFixed(2)),
+        components: simulatedComponentsBreakdown
+      },
+      delta: {
+        costDifference: Number(costDiff.toFixed(2)),
+        costDifferencePct: Number(costDiffPct.toFixed(2)),
+        profitDifference: Number((simProfit - currentProfit).toFixed(2)),
+        marginDifference: Number((simMargin - currentMargin).toFixed(2))
+      }
+    };
   }
 }
 

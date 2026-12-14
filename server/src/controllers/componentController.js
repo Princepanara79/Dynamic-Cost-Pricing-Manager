@@ -3,6 +3,7 @@ const CostCalculationService = require('../lib/CostCalculationService');
 const { toDecimal } = require('../utils/decimalUtils');
 const { getTenantContext } = require('../middleware/auth');
 const { parsePositiveInt, sanitizeSortBy, parseDecimalInput } = require('../utils/validation');
+const { parsePagination, buildPaginatedResponse } = require('../utils/pagination');
 
 const ALLOWED_COMPONENT_SORT_FIELDS = ['name', 'currentCost', 'additionalCost', 'createdAt', 'updatedAt'];
 
@@ -21,27 +22,33 @@ const getComponents = async (req, res, next) => {
 
     if (search) {
       where.OR = [
-        { name: { contains: search } },
-        { description: { contains: search } }
+        { name: { contains: search, mode: 'insensitive' } },
+        { description: { contains: search, mode: 'insensitive' } }
       ];
     }
 
     const safeSortBy = sanitizeSortBy(sortBy, ALLOWED_COMPONENT_SORT_FIELDS, 'name');
+    const dir = sortOrder.toLowerCase() === 'desc' ? 'desc' : 'asc';
+    const { isPaginated, page, limit, skip, take } = parsePagination(req.query);
 
-    const components = await prisma.component.findMany({
-      where,
-      orderBy: { [safeSortBy]: sortOrder.toLowerCase() === 'desc' ? 'desc' : 'asc' },
-      include: {
-        materials: {
-          include: {
-            rawMaterial: true
+    const [components, totalRecords] = await Promise.all([
+      prisma.component.findMany({
+        where,
+        orderBy: [{ [safeSortBy]: dir }, { id: 'asc' }],
+        ...(isPaginated ? { skip, take } : {}),
+        include: {
+          materials: {
+            include: {
+              rawMaterial: { select: { id: true, name: true, category: true, currentPrice: true, unit: true } }
+            }
+          },
+          _count: {
+            select: { productComponents: true }
           }
-        },
-        _count: {
-          select: { productComponents: true }
         }
-      }
-    });
+      }),
+      isPaginated ? prisma.component.count({ where }) : Promise.resolve(0)
+    ]);
 
     const formatted = components.map(c => {
       const materialCount = c.materials.length;
@@ -70,6 +77,10 @@ const getComponents = async (req, res, next) => {
         }))
       };
     });
+
+    if (isPaginated) {
+      return res.json(buildPaginatedResponse(formatted, totalRecords, page, limit));
+    }
 
     res.json(formatted);
   } catch (error) {
@@ -162,33 +173,7 @@ const createComponent = async (req, res, next) => {
     }
 
     const rmMap = new Map(rawMaterialsList.map(r => [r.id, r]));
-    const calculatedMaterials = [];
-    let totalMaterialCost = toDecimal(0);
-
-    for (const item of materials) {
-      const rm = rmMap.get(Number(item.rawMaterialId));
-      if (!rm) {
-        return res.status(400).json({ error: `Raw material #${item.rawMaterialId} not found` });
-      }
-
-      const qty = parseDecimalInput(item.quantity, `quantity for '${rm.name}'`, { required: true, min: 0, allowZero: false });
-
-      const unit = (item.unit || rm.unit).toLowerCase();
-      const lineCost = CostCalculationService.calculateRawMaterialCost(
-        qty,
-        unit,
-        toDecimal(rm.currentPrice),
-        rm.unit
-      );
-
-      totalMaterialCost = totalMaterialCost.plus(lineCost);
-      calculatedMaterials.push({
-        rawMaterialId: rm.id,
-        quantity: qty,
-        unit: unit,
-        cost: lineCost
-      });
-    }
+    const { calculatedMaterials, totalMaterialCost } = CostCalculationService.buildComponentMaterialsData(materials, rmMap);
 
     const addCost = parseDecimalInput(additionalCost, 'additionalCost', { defaultValue: 0, min: 0 });
     const totalComponentCost = totalMaterialCost.plus(addCost);
@@ -270,30 +255,7 @@ const updateComponent = async (req, res, next) => {
       }
 
       const rmMap = new Map(rawMaterialsList.map(r => [r.id, r]));
-      const calculatedMaterials = [];
-      let totalMaterialCost = toDecimal(0);
-
-      for (const item of materials) {
-        const rm = rmMap.get(Number(item.rawMaterialId));
-        const qty = parseDecimalInput(item.quantity, `quantity for '${rm.name}'`, { required: true, min: 0, allowZero: false });
-
-        const unit = (item.unit || rm.unit).toLowerCase();
-        const lineCost = CostCalculationService.calculateRawMaterialCost(
-          qty,
-          unit,
-          toDecimal(rm.currentPrice),
-          rm.unit
-        );
-
-        totalMaterialCost = totalMaterialCost.plus(lineCost);
-        calculatedMaterials.push({
-          componentId: id,
-          rawMaterialId: rm.id,
-          quantity: qty,
-          unit: unit,
-          cost: lineCost
-        });
-      }
+      const { calculatedMaterials, totalMaterialCost } = CostCalculationService.buildComponentMaterialsData(materials, rmMap, id);
 
       const totalComponentCost = totalMaterialCost.plus(addCost);
       const oldCost = toDecimal(existing.currentCost);

@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 // removed original React import, { useState, useEffect } from 'react';
 import { useNavigate, useParams, Link } from 'react-router-dom';
 import api from '../services/api';
+import { invalidateCostCascade } from '../lib/queryClient';
 import { toast } from 'react-hot-toast';
 import { 
   FiPackage, FiPlus, FiTrash2, FiArrowLeft, FiArrowRight, 
@@ -277,6 +278,7 @@ const ProductForm = () => {
         await api.post('/products', payload);
         toast.success('Finished Product created successfully!');
       }
+      invalidateCostCascade();
       navigate('/products');
     } catch (err) {
       console.error(err);

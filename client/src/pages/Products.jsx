@@ -1,7 +1,12 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useContext, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { useQuery } from '@tanstack/react-query';
 import api from '../services/api';
+import { AuthContext } from '../context/AuthContext';
+import { invalidateCostCascade } from '../lib/queryClient';
+import { useDebouncedValue } from '../hooks/useDebouncedValue';
+import Pagination from '../components/ui/Pagination';
 import { toast } from 'react-hot-toast';
 import { 
   FiPackage, FiPlus, FiSearch, FiEdit2, FiCopy, 
@@ -11,44 +16,55 @@ import {
 
 const Products = () => {
   const { t } = useTranslation();
-  const [products, setProducts] = useState([]);
-  const [categories, setCategories] = useState([]);
+  const { user } = useContext(AuthContext);
+  const tenantId = user?.manufacturerId || 'default';
+
   const [selectedCategory, setSelectedCategory] = useState('All');
   const [costFilter, setCostFilter] = useState('all'); // all, increased, decreased, unchanged
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebouncedValue(search, 300);
   const [status, setStatus] = useState('active');
-  const [loading, setLoading] = useState(true);
-
-  const fetchProducts = async () => {
-    try {
-      setLoading(true);
-      const params = { status };
-      if (selectedCategory !== 'All') params.category = selectedCategory;
-      if (costFilter !== 'all') params.costFilter = costFilter;
-      if (search) params.search = search;
-
-      const [prodRes, catRes] = await Promise.all([
-        api.get('/products', { params }),
-        api.get('/products/categories')
-      ]);
-
-      setProducts(prodRes.data);
-      setCategories(['All', ...catRes.data]);
-    } catch (err) {
-      console.error(err);
-      toast.error('Failed to load products');
-    } finally {
-      setLoading(false);
-    }
-  };
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(25);
 
   useEffect(() => {
-    fetchProducts();
-  }, [selectedCategory, costFilter, status]);
+    setPage(1);
+  }, [selectedCategory, costFilter, status, debouncedSearch]);
+
+  const { data: prodResult, isLoading: loading, refetch } = useQuery({
+    queryKey: ['products', tenantId, { status, selectedCategory, costFilter, search: debouncedSearch, page, limit }],
+    queryFn: async () => {
+      const params = { status, page, limit };
+      if (selectedCategory !== 'All') params.category = selectedCategory;
+      if (costFilter !== 'all') params.costFilter = costFilter;
+      if (debouncedSearch) params.search = debouncedSearch;
+      const res = await api.get('/products', { params });
+      return res.data;
+    },
+    placeholderData: (prev) => prev,
+  });
+
+  const { data: catData } = useQuery({
+    queryKey: ['products', tenantId, 'categories'],
+    queryFn: async () => {
+      const res = await api.get('/products/categories');
+      return ['All', ...res.data];
+    },
+  });
+
+  const products = Array.isArray(prodResult) ? prodResult : (prodResult?.data || []);
+  const pagination = Array.isArray(prodResult) ? null : prodResult?.pagination;
+  const categories = catData || ['All'];
+
+  const fetchProducts = () => {
+    invalidateCostCascade();
+    refetch();
+  };
 
   const handleSearchSubmit = (e) => {
     e.preventDefault();
-    fetchProducts();
+    setPage(1);
+    refetch();
   };
 
   const handleDuplicate = async (prod) => {
@@ -324,6 +340,11 @@ const Products = () => {
             </tbody>
           </table>
         </div>
+        <Pagination
+          pagination={pagination}
+          onPageChange={setPage}
+          onLimitChange={(newLimit) => { setLimit(newLimit); setPage(1); }}
+        />
       </div>
     </div>
   );

@@ -13,6 +13,8 @@ const whatIfRoutes = require('./routes/whatIf');
 const reportsRoutes = require('./routes/reports');
 const settingsRoutes = require('./routes/settings');
 const errorHandler = require('./middleware/errorHandler');
+const { requestTracker } = require('./utils/logger');
+const openApiSpec = require('./docs/openapi.json');
 
 const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
@@ -46,6 +48,7 @@ app.use(cors({
   credentials: true
 }));
 app.use(express.json({ limit: '1mb' }));
+app.use(requestTracker);
 
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
@@ -71,6 +74,12 @@ app.get('/api/health', (req, res) => {
     timestamp: new Date().toISOString()
   });
 });
+
+if (process.env.NODE_ENV !== 'production') {
+  app.get('/api/docs/openapi.json', (req, res) => {
+    res.json(openApiSpec);
+  });
+}
 
 // API Routes
 app.use('/api/raw-materials', rawMaterialRoutes);

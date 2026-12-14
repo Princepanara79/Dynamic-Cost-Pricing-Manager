@@ -3,6 +3,7 @@ const CostCalculationService = require('../lib/CostCalculationService');
 const { toDecimal, calculatePercentageChange } = require('../utils/decimalUtils');
 const { getTenantContext } = require('../middleware/auth');
 const { parsePositiveInt, sanitizeSortBy, parseDecimalInput } = require('../utils/validation');
+const { parsePagination, buildPaginatedResponse } = require('../utils/pagination');
 
 const ALLOWED_PRODUCT_SORT_FIELDS = ['name', 'sku', 'category', 'manufacturingCost', 'recommendedSellingPrice', 'createdAt', 'updatedAt'];
 
@@ -32,39 +33,56 @@ const getProducts = async (req, res, next) => {
 
     if (search) {
       where.OR = [
-        { name: { contains: search } },
-        { sku: { contains: search } },
-        { category: { contains: search } },
-        { description: { contains: search } }
+        { name: { contains: search, mode: 'insensitive' } },
+        { sku: { contains: search, mode: 'insensitive' } },
+        { category: { contains: search, mode: 'insensitive' } },
+        { description: { contains: search, mode: 'insensitive' } }
       ];
     }
 
     const safeSortBy = sanitizeSortBy(sortBy, ALLOWED_PRODUCT_SORT_FIELDS, 'name');
+    const dir = sortOrder.toLowerCase() === 'desc' ? 'desc' : 'asc';
+    const { isPaginated, page, limit, skip, take } = parsePagination(req.query);
 
-    const products = await prisma.product.findMany({
-      where,
-      orderBy: { [safeSortBy]: sortOrder.toLowerCase() === 'desc' ? 'desc' : 'asc' },
-      include: {
-        components: {
-          include: {
-            component: {
-              include: {
-                materials: {
-                  include: { rawMaterial: true }
-                }
-              }
-            }
+    const [products, totalRecords] = await Promise.all([
+      prisma.product.findMany({
+        where,
+        orderBy: [{ [safeSortBy]: dir }, { id: 'asc' }],
+        ...(isPaginated && !costFilter ? { skip, take } : {}),
+        select: {
+          id: true,
+          name: true,
+          sku: true,
+          category: true,
+          description: true,
+          weight: true,
+          size: true,
+          materialCost: true,
+          labourCost: true,
+          machineCost: true,
+          manufacturingOverhead: true,
+          otherCost: true,
+          packagingCost: true,
+          transportationCost: true,
+          wastagePct: true,
+          wastageCost: true,
+          manufacturingCost: true,
+          previousManufacturingCost: true,
+          profitType: true,
+          profitPercentage: true,
+          recommendedSellingPrice: true,
+          givenSellingPrice: true,
+          status: true,
+          isArchived: true,
+          lastRecalculatedAt: true,
+          updatedAt: true,
+          _count: {
+            select: { components: true, clientPrices: true, sales: true }
           }
-        },
-        packagingConfig: true,
-        clientPrices: {
-          include: { client: true }
-        },
-        _count: {
-          select: { sales: true }
         }
-      }
-    });
+      }),
+      isPaginated && !costFilter ? prisma.product.count({ where }) : Promise.resolve(0)
+    ]);
 
     let formatted = products.map(p => {
       const currentCost = toDecimal(p.manufacturingCost).toNumber();
@@ -72,8 +90,10 @@ const getProducts = async (req, res, next) => {
       const costDiff = prevCost !== null ? currentCost - prevCost : 0;
       const costDiffPct = prevCost ? ((currentCost - prevCost) / prevCost) * 100 : 0;
       const recPrice = toDecimal(p.recommendedSellingPrice).toNumber();
-      const givenPrice = p.givenSellingPrice ? toDecimal(p.givenSellingPrice).toNumber() : null;
-      const currentSellingPrice = givenPrice || recPrice;
+      const givenPrice = p.givenSellingPrice !== null && p.givenSellingPrice !== undefined
+        ? toDecimal(p.givenSellingPrice).toNumber()
+        : null;
+      const currentSellingPrice = givenPrice !== null ? givenPrice : recPrice;
       const profit = currentSellingPrice - currentCost;
       const profitMargin = currentSellingPrice > 0 ? (profit / currentSellingPrice) * 100 : 0;
 
@@ -107,9 +127,9 @@ const getProducts = async (req, res, next) => {
         profitMargin: Number(profitMargin.toFixed(2)),
         status: p.status,
         isArchived: p.isArchived,
-        componentsCount: p.components.length,
+        componentsCount: p._count.components,
         salesCount: p._count.sales,
-        clientPricesCount: p.clientPrices.length,
+        clientPricesCount: p._count.clientPrices,
         lastRecalculatedAt: p.lastRecalculatedAt,
         updatedAt: p.updatedAt
       };
@@ -121,6 +141,15 @@ const getProducts = async (req, res, next) => {
       formatted = formatted.filter(p => p.costDifference < 0);
     } else if (costFilter === 'unchanged') {
       formatted = formatted.filter(p => p.costDifference === 0);
+    }
+
+    if (isPaginated) {
+      if (costFilter) {
+        const filteredTotal = formatted.length;
+        const sliced = formatted.slice(skip, skip + take);
+        return res.json(buildPaginatedResponse(sliced, filteredTotal, page, limit));
+      }
+      return res.json(buildPaginatedResponse(formatted, totalRecords, page, limit));
     }
 
     res.json(formatted);
@@ -334,57 +363,26 @@ const createProduct = async (req, res, next) => {
     
     const compMap = new Map(compList.map(c => [c.id, c]));
 
-    let calculatedProductMatCost = toDecimal(0);
-    const calculatedComponents = [];
-
-    for (const item of components) {
-      const comp = compMap.get(Number(item.componentId));
-      if (!comp) {
-        return res.status(400).json({ error: `Component #${item.componentId} not found` });
-      }
-
-      const qty = parseDecimalInput(item.quantity ?? 1, `quantity for '${comp.name}'`, { required: true, min: 0, allowZero: false });
-
-      const lineCost = qty.times(toDecimal(comp.currentCost));
-      calculatedProductMatCost = calculatedProductMatCost.plus(lineCost);
-
-      calculatedComponents.push({
-        componentId: comp.id,
-        quantity: qty,
-        cost: lineCost
-      });
-    }
-
-    let packagingCost = parseDecimalInput(manualPackagingCost, 'packagingCost', { defaultValue: 0, min: 0 });
-    if (packagingConfigs && packagingConfigs.length > 0) {
-      packagingCost = CostCalculationService.calculatePackagingCostPerProduct(packagingConfigs);
-    }
-
-    const validLabour = parseDecimalInput(labourCost, 'labourCost', { defaultValue: 0, min: 0 });
-    const validMachine = parseDecimalInput(machineCost, 'machineCost', { defaultValue: 0, min: 0 });
-    const validOverhead = parseDecimalInput(manufacturingOverhead, 'manufacturingOverhead', { defaultValue: 0, min: 0 });
-    const validOther = parseDecimalInput(otherCost, 'otherCost', { defaultValue: 0, min: 0 });
-    const validTransport = parseDecimalInput(transportationCost, 'transportationCost', { defaultValue: 0, min: 0 });
-    const validWastagePct = parseDecimalInput(wastagePct, 'wastagePct', { defaultValue: 0, min: 0, max: 100 });
-    const validProfitPct = parseDecimalInput(profitPercentage, 'profitPercentage', { defaultValue: 0, min: 0 });
-    const parsedGivenPrice = parseDecimalInput(givenSellingPrice, 'givenSellingPrice', { required: false, min: 0 });
-
-    const mfgResult = CostCalculationService.calculateManufacturingCost({
-      materialCost: calculatedProductMatCost,
-      labourCost: validLabour,
-      machineCost: validMachine,
-      manufacturingOverhead: validOverhead,
-      otherCost: validOther,
-      packagingCost,
-      transportationCost: validTransport,
-      wastagePct: validWastagePct
-    });
-
-    const pricing = CostCalculationService.calculatePricing({
-      cost: mfgResult.totalManufacturingCost,
+    const {
+      calculatedComponents,
+      mfgResult,
+      pricing,
+      validProfitPct,
+      parsedGivenPrice
+    } = CostCalculationService.buildProductCostingData({
+      components,
+      compMap,
+      packagingConfigs,
+      manualPackagingCost,
+      labourCost,
+      machineCost,
+      manufacturingOverhead,
+      otherCost,
+      transportationCost,
+      wastagePct,
       profitType,
-      profitPercentage: validProfitPct,
-      givenSellingPrice: parsedGivenPrice
+      profitPercentage,
+      givenSellingPrice
     });
 
     const product = await prisma.$transaction(async (tx) => {
@@ -408,7 +406,7 @@ const createProduct = async (req, res, next) => {
           materialCost: mfgResult.materialCost,
           manufacturingCost: mfgResult.totalManufacturingCost,
           profitType,
-          profitPercentage: toDecimal(profitPercentage),
+          profitPercentage: validProfitPct,
           givenSellingPrice: parsedGivenPrice,
           recommendedSellingPrice: pricing.sellingPrice,
           lastRecalculatedAt: new Date(),
@@ -521,50 +519,27 @@ const updateProduct = async (req, res, next) => {
       }
 
       const compMap = new Map(compList.map(c => [c.id, c]));
-      let calculatedProductMatCost = toDecimal(0);
-      const calculatedComponents = [];
-
-      for (const item of components) {
-        const comp = compMap.get(Number(item.componentId));
-        const qty = toDecimal(item.quantity ?? 1);
-        if (qty.lessThanOrEqualTo(0)) {
-          const err = new Error(`Quantity for component '${comp.name}' must be greater than zero`);
-          err.statusCode = 400;
-          throw err;
-        }
-
-        const lineCost = qty.times(toDecimal(comp.currentCost));
-        calculatedProductMatCost = calculatedProductMatCost.plus(lineCost);
-
-        calculatedComponents.push({
-          productId: id,
-          componentId: comp.id,
-          quantity: qty,
-          cost: lineCost
-        });
-      }
-
-      let packagingCost = toDecimal(manualPackagingCost);
-      if (packagingConfigs && packagingConfigs.length > 0) {
-        packagingCost = CostCalculationService.calculatePackagingCostPerProduct(packagingConfigs);
-      }
-
-      const mfgResult = CostCalculationService.calculateManufacturingCost({
-        materialCost: calculatedProductMatCost,
+      const {
+        calculatedComponents,
+        mfgResult,
+        pricing,
+        validProfitPct,
+        parsedGivenPrice: resolvedGivenPrice
+      } = CostCalculationService.buildProductCostingData({
+        components,
+        compMap,
+        packagingConfigs,
+        manualPackagingCost,
         labourCost,
         machineCost,
         manufacturingOverhead,
         otherCost,
-        packagingCost,
         transportationCost,
-        wastagePct
-      });
-
-      const pricing = CostCalculationService.calculatePricing({
-        cost: mfgResult.totalManufacturingCost,
+        wastagePct,
         profitType,
         profitPercentage,
-        givenSellingPrice
+        givenSellingPrice,
+        productId: id
       });
 
       const oldCost = toDecimal(existing.manufacturingCost);
@@ -602,7 +577,7 @@ const updateProduct = async (req, res, next) => {
           manufacturingCost: newCost,
           previousManufacturingCost: oldCost,
           profitType,
-          profitPercentage: toDecimal(profitPercentage),
+          profitPercentage: validProfitPct,
           givenSellingPrice: parsedGivenPrice,
           recommendedSellingPrice: pricing.sellingPrice,
           lastRecalculatedAt: now,

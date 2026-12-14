@@ -1,6 +1,11 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useContext, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useQuery } from '@tanstack/react-query';
 import api from '../services/api';
+import { AuthContext } from '../context/AuthContext';
+import { invalidateCostCascade } from '../lib/queryClient';
+import { useDebouncedValue } from '../hooks/useDebouncedValue';
+import Pagination from '../components/ui/Pagination';
 import { toast } from 'react-hot-toast';
 import { 
   FiBox, FiPlus, FiSearch, FiEdit2, FiTrash2, 
@@ -13,12 +18,15 @@ import PriceHistoryModal from '../components/PriceHistoryModal';
 
 const RawMaterials = () => {
   const { t } = useTranslation();
-  const [materials, setMaterials] = useState([]);
-  const [categories, setCategories] = useState([]);
+  const { user } = useContext(AuthContext);
+  const tenantId = user?.manufacturerId || 'default';
+
   const [selectedCategory, setSelectedCategory] = useState('All');
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebouncedValue(search, 300);
   const [status, setStatus] = useState('active');
-  const [loading, setLoading] = useState(true);
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(25);
 
   // Modals state
   const [priceModalMaterial, setPriceModalMaterial] = useState(null);
@@ -26,35 +34,43 @@ const RawMaterials = () => {
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [historyModalMaterial, setHistoryModalMaterial] = useState(null);
 
-  const fetchMaterials = async () => {
-    try {
-      setLoading(true);
-      const params = { status };
-      if (selectedCategory !== 'All') params.category = selectedCategory;
-      if (search) params.search = search;
-
-      const [matRes, catRes] = await Promise.all([
-        api.get('/raw-materials', { params }),
-        api.get('/raw-materials/categories')
-      ]);
-
-      setMaterials(matRes.data);
-      setCategories(['All', ...catRes.data]);
-    } catch (err) {
-      console.error(err);
-      toast.error('Failed to load raw materials');
-    } finally {
-      setLoading(false);
-    }
-  };
-
   useEffect(() => {
-    fetchMaterials();
-  }, [selectedCategory, status]);
+    setPage(1);
+  }, [selectedCategory, status, debouncedSearch]);
+
+  const { data: matResult, isLoading: loading, refetch } = useQuery({
+    queryKey: ['raw-materials', tenantId, { status, selectedCategory, search: debouncedSearch, page, limit }],
+    queryFn: async () => {
+      const params = { status, page, limit };
+      if (selectedCategory !== 'All') params.category = selectedCategory;
+      if (debouncedSearch) params.search = debouncedSearch;
+      const res = await api.get('/raw-materials', { params });
+      return res.data;
+    },
+    placeholderData: (prev) => prev,
+  });
+
+  const { data: catData } = useQuery({
+    queryKey: ['raw-materials', tenantId, 'categories'],
+    queryFn: async () => {
+      const res = await api.get('/raw-materials/categories');
+      return ['All', ...res.data];
+    },
+  });
+
+  const materials = Array.isArray(matResult) ? matResult : (matResult?.data || []);
+  const pagination = Array.isArray(matResult) ? null : matResult?.pagination;
+  const categories = catData || ['All'];
+
+  const fetchMaterials = () => {
+    invalidateCostCascade();
+    refetch();
+  };
 
   const handleSearchSubmit = (e) => {
     e.preventDefault();
-    fetchMaterials();
+    setPage(1);
+    refetch();
   };
 
   const handleDelete = async (mat) => {
@@ -287,6 +303,11 @@ const RawMaterials = () => {
             </tbody>
           </table>
         </div>
+        <Pagination
+          pagination={pagination}
+          onPageChange={setPage}
+          onLimitChange={(newLimit) => { setLimit(newLimit); setPage(1); }}
+        />
       </div>
 
       {/* Price Update & Recalculate Modal */}

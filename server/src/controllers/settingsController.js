@@ -2,6 +2,7 @@ const prisma = require('../lib/prisma');
 const bcrypt = require('bcryptjs');
 const { getTenantContext } = require('../middleware/auth');
 const { normalizeEmail, validatePasswordStrength } = require('../utils/validation');
+const { parsePagination, buildPaginatedResponse } = require('../utils/pagination');
 
 const ALLOWED_TENANT_ROLES = ['manufacturer', 'manufacturer_admin'];
 const ALLOWED_SETTING_KEYS = ['company_name', 'currency_symbol', 'currency_code', 'decimal_precision'];
@@ -88,20 +89,29 @@ const getUsers = async (req, res, next) => {
   try {
     const { manufacturerId, role } = getTenantContext(req);
     const where = role === 'super_admin' ? {} : { manufacturerId };
+    const { isPaginated, page, limit, skip, take } = parsePagination(req.query);
 
-    const users = await prisma.user.findMany({
-      where,
-      select: {
-        id: true,
-        email: true,
-        name: true,
-        role: true,
-        manufacturerId: true,
-        isActive: true,
-        createdAt: true
-      },
-      orderBy: { createdAt: 'desc' }
-    });
+    const [users, totalRecords] = await Promise.all([
+      prisma.user.findMany({
+        where,
+        ...(isPaginated ? { skip, take } : {}),
+        select: {
+          id: true,
+          email: true,
+          name: true,
+          role: true,
+          manufacturerId: true,
+          isActive: true,
+          createdAt: true
+        },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }]
+      }),
+      isPaginated ? prisma.user.count({ where }) : Promise.resolve(0)
+    ]);
+
+    if (isPaginated) {
+      return res.json(buildPaginatedResponse(users, totalRecords, page, limit));
+    }
     res.json(users);
   } catch (error) {
     next(error);
@@ -175,21 +185,28 @@ const createUser = async (req, res, next) => {
 const getAuditLogs = async (req, res, next) => {
   try {
     const { manufacturerId, role } = getTenantContext(req);
-    const { entity, limit = 50 } = req.query;
+    const { entity } = req.query;
+    const { isPaginated, page, limit, skip, take } = parsePagination(req.query, { defaultLimit: 50, maxLimit: 200 });
 
-    const parsedLimit = Math.min(Math.max(Number(limit) || 50, 1), 200);
     const where = role === 'super_admin' ? {} : { manufacturerId };
     if (entity) where.entity = entity;
 
-    const logs = await prisma.auditLog.findMany({
-      where,
-      take: parsedLimit,
-      orderBy: { createdAt: 'desc' },
-      include: {
-        user: { select: { id: true, name: true, email: true } }
-      }
-    });
+    const [logs, totalRecords] = await Promise.all([
+      prisma.auditLog.findMany({
+        where,
+        skip: isPaginated ? skip : 0,
+        take: isPaginated ? take : limit,
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        include: {
+          user: { select: { id: true, name: true, email: true } }
+        }
+      }),
+      isPaginated ? prisma.auditLog.count({ where }) : Promise.resolve(0)
+    ]);
 
+    if (isPaginated) {
+      return res.json(buildPaginatedResponse(logs, totalRecords, page, limit));
+    }
     res.json(logs);
   } catch (error) {
     next(error);

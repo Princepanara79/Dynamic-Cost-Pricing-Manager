@@ -1,7 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import React, { useContext } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { useQuery } from '@tanstack/react-query';
 import api from '../services/api';
+import { AuthContext } from '../context/AuthContext';
 import { 
   FiBox, FiTool, FiPackage, FiUsers, 
   FiTrendingUp, FiTrendingDown, FiAlertCircle, 
@@ -16,25 +18,16 @@ import { toast } from 'react-hot-toast';
 
 const Dashboard = () => {
   const { t } = useTranslation();
-  const [data, setData] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const { user } = useContext(AuthContext);
+  const tenantId = user?.manufacturerId || 'default';
 
-  const fetchDashboard = async () => {
-    try {
-      setLoading(true);
+  const { data, isLoading: loading, refetch: fetchDashboard } = useQuery({
+    queryKey: ['dashboard', tenantId],
+    queryFn: async () => {
       const res = await api.get('/dashboard');
-      setData(res.data);
-    } catch (err) {
-      console.error(err);
-      toast.error('Failed to load dashboard metrics');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    fetchDashboard();
-  }, []);
+      return res.data;
+    },
+  });
 
   if (loading) {
     return (

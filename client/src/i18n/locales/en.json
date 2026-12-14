@@ -280,5 +280,13 @@
     "unitPrice": "Unit Price",
     "totalAmount": "Total Amount",
     "searchPlaceholder": "Search sales..."
+  },
+  "pagination": {
+    "showing": "Showing",
+    "of": "of",
+    "rows": "Rows:",
+    "prev": "Prev",
+    "next": "Next",
+    "page": "Page"
   }
 }

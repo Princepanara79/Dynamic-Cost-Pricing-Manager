@@ -280,5 +280,13 @@
     "unitPrice": "એકમ કિંમત",
     "totalAmount": "કુલ રકમ",
     "searchPlaceholder": "વેચાણ શોધો..."
+  },
+  "pagination": {
+    "showing": "દર્શાવે છે",
+    "of": "માંથી",
+    "rows": "હરોળ:",
+    "prev": "પાછળ",
+    "next": "આગળ",
+    "page": "પાનું"
   }
 }

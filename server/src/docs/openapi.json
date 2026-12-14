@@ -1,0 +1,240 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Dynamic Manufacturing Cost & Pricing Manager API",
+    "version": "2.0.0",
+    "description": "Multi-tenant manufacturing BOM costing, hierarchical packaging, transactional raw-material price propagation, client-specific pricing, and immutable historical sales API. Monetary values are computed using Decimal.js (4-6+ internal precision, 2-4 decimal persisted precision) and serialized as numbers or fixed-precision strings."
+  },
+  "servers": [
+    { "url": "/api", "description": "Default API Base Path" }
+  ],
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "Short-lived in-memory access token (HS256)."
+      },
+      "csrfToken": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "x-csrf-token",
+        "description": "Required for cookie-authenticated refresh/logout mutations."
+      }
+    },
+    "schemas": {
+      "PaginationMeta": {
+        "type": "object",
+        "properties": {
+          "page": { "type": "integer", "example": 1 },
+          "limit": { "type": "integer", "example": 25, "maximum": 100 },
+          "totalRecords": { "type": "integer", "example": 250 },
+          "totalPages": { "type": "integer", "example": 10 },
+          "hasNextPage": { "type": "boolean", "example": true },
+          "hasPreviousPage": { "type": "boolean", "example": false }
+        }
+      },
+      "ErrorResponse": {
+        "type": "object",
+        "properties": {
+          "error": { "type": "string" }
+        }
+      }
+    },
+    "parameters": {
+      "PageParam": { "name": "page", "in": "query", "schema": { "type": "integer", "minimum": 1 } },
+      "LimitParam": { "name": "limit", "in": "query", "schema": { "type": "integer", "minimum": 1, "maximum": 100 } },
+      "SearchParam": { "name": "search", "in": "query", "schema": { "type": "string" } }
+    }
+  },
+  "security": [{ "bearerAuth": [] }],
+  "paths": {
+    "/health": {
+      "get": {
+        "summary": "Health check",
+        "security": [],
+        "responses": { "200": { "description": "Service healthy" } }
+      }
+    },
+    "/auth/login": {
+      "post": {
+        "summary": "Authenticate user and issue short-lived access token + HttpOnly rotating refresh cookie",
+        "security": [],
+        "responses": { "200": { "description": "Authenticated" }, "401": { "description": "Invalid credentials" } }
+      }
+    },
+    "/auth/register": {
+      "post": {
+        "summary": "Register new manufacturer tenant and admin user (minimum 15-character password)",
+        "security": [],
+        "responses": { "201": { "description": "Registered" }, "400": { "description": "Validation error" } }
+      }
+    },
+    "/auth/refresh": {
+      "post": {
+        "summary": "Rotate HttpOnly refresh cookie and return new access token",
+        "security": [{ "csrfToken": [] }],
+        "responses": { "200": { "description": "Refreshed" }, "401": { "description": "Session invalid or expired" } }
+      }
+    },
+    "/auth/logout": {
+      "post": {
+        "summary": "Revoke current user session and clear refresh cookie",
+        "responses": { "200": { "description": "Logged out" } }
+      }
+    },
+    "/raw-materials": {
+      "get": {
+        "summary": "List tenant raw materials (paginated when page/limit supplied)",
+        "parameters": [
+          { "$ref": "#/components/parameters/PageParam" },
+          { "$ref": "#/components/parameters/LimitParam" },
+          { "$ref": "#/components/parameters/SearchParam" },
+          { "name": "category", "in": "query", "schema": { "type": "string" } },
+          { "name": "status", "in": "query", "schema": { "type": "string", "enum": ["active", "archived", "all"] } }
+        ],
+        "responses": { "200": { "description": "Raw materials list or paginated response" } }
+      },
+      "post": {
+        "summary": "Create raw material (manufacturer_admin, super_admin)",
+        "responses": { "201": { "description": "Created" } }
+      }
+    },
+    "/raw-materials/{id}/price": {
+      "put": {
+        "summary": "Update raw material price and atomically propagate across affected components, products, client profitability, and cost history under tenant advisory lock",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } }],
+        "responses": { "200": { "description": "Price updated & propagated" } }
+      }
+    },
+    "/raw-materials/{id}/history": {
+      "get": {
+        "summary": "Get price history for a raw material",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } }],
+        "responses": { "200": { "description": "Price history entries" } }
+      }
+    },
+    "/components": {
+      "get": {
+        "summary": "List tenant components with material BOMs (paginated when page/limit supplied)",
+        "parameters": [
+          { "$ref": "#/components/parameters/PageParam" },
+          { "$ref": "#/components/parameters/LimitParam" },
+          { "$ref": "#/components/parameters/SearchParam" }
+        ],
+        "responses": { "200": { "description": "Components list or paginated response" } }
+      },
+      "post": {
+        "summary": "Create component BOM with unit conversion validation",
+        "responses": { "201": { "description": "Created" } }
+      }
+    },
+    "/products": {
+      "get": {
+        "summary": "List tenant finished products (paginated when page/limit supplied)",
+        "parameters": [
+          { "$ref": "#/components/parameters/PageParam" },
+          { "$ref": "#/components/parameters/LimitParam" },
+          { "$ref": "#/components/parameters/SearchParam" },
+          { "name": "category", "in": "query", "schema": { "type": "string" } },
+          { "name": "costFilter", "in": "query", "schema": { "type": "string", "enum": ["all", "increased", "decreased", "unchanged"] } }
+        ],
+        "responses": { "200": { "description": "Products list or paginated response" } }
+      },
+      "post": {
+        "summary": "Create finished product with BOM and multi-level hierarchical packaging",
+        "responses": { "201": { "description": "Created" } }
+      }
+    },
+    "/products/{id}/duplicate": {
+      "post": {
+        "summary": "Duplicate product preserving BOM and parent-child packaging hierarchy",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } }],
+        "responses": { "201": { "description": "Duplicated" } }
+      }
+    },
+    "/clients": {
+      "get": {
+        "summary": "List tenant clients (paginated when page/limit supplied)",
+        "parameters": [
+          { "$ref": "#/components/parameters/PageParam" },
+          { "$ref": "#/components/parameters/LimitParam" },
+          { "$ref": "#/components/parameters/SearchParam" }
+        ],
+        "responses": { "200": { "description": "Clients list or paginated response" } }
+      }
+    },
+    "/client-prices": {
+      "get": {
+        "summary": "List client-specific agreed selling prices and profitability (paginated when page/limit supplied)",
+        "parameters": [
+          { "$ref": "#/components/parameters/PageParam" },
+          { "$ref": "#/components/parameters/LimitParam" },
+          { "name": "clientId", "in": "query", "schema": { "type": "integer" } },
+          { "name": "productId", "in": "query", "schema": { "type": "integer" } }
+        ],
+        "responses": { "200": { "description": "Client prices list or paginated response" } }
+      },
+      "post": {
+        "summary": "Upsert agreed client product selling price",
+        "responses": { "200": { "description": "Saved" } }
+      }
+    },
+    "/sales": {
+      "get": {
+        "summary": "List historical sales with immutable costAtSale (paginated when page/limit supplied)",
+        "parameters": [
+          { "$ref": "#/components/parameters/PageParam" },
+          { "$ref": "#/components/parameters/LimitParam" },
+          { "$ref": "#/components/parameters/SearchParam" },
+          { "name": "startDate", "in": "query", "schema": { "type": "string", "format": "date-time" } },
+          { "name": "endDate", "in": "query", "schema": { "type": "string", "format": "date-time" } }
+        ],
+        "responses": { "200": { "description": "Sales list or paginated response" } }
+      },
+      "post": {
+        "summary": "Record a sale capturing historical manufacturing cost effective at sale date",
+        "responses": { "201": { "description": "Sale recorded" } }
+      }
+    },
+    "/sales/analytics": {
+      "get": {
+        "summary": "DB-aggregated revenue, COGS, profit, revenue-weighted margin, and monthly trends",
+        "responses": { "200": { "description": "Sales analytics" } }
+      }
+    },
+    "/dashboard": {
+      "get": {
+        "summary": "Tenant dashboard KPIs and aggregated trends",
+        "responses": { "200": { "description": "Dashboard data" } }
+      }
+    },
+    "/reports/product-cost": {
+      "get": { "summary": "Full-dataset product manufacturing cost breakdown report", "responses": { "200": { "description": "Report data" } } }
+    },
+    "/reports/material-impact": {
+      "get": { "summary": "Full-dataset raw material price impact report", "responses": { "200": { "description": "Report data" } } }
+    },
+    "/reports/client-profit": {
+      "get": { "summary": "DB-aggregated client profitability report", "responses": { "200": { "description": "Report data" } } }
+    },
+    "/what-if/simulate": {
+      "post": { "summary": "Read-only what-if cost & margin simulation without DB mutation", "responses": { "200": { "description": "Simulation result" } } }
+    },
+    "/what-if/scenarios": {
+      "get": { "summary": "List saved what-if scenarios (paginated when page/limit supplied)", "responses": { "200": { "description": "Scenarios" } } }
+    },
+    "/settings": {
+      "get": { "summary": "Get tenant/global settings", "responses": { "200": { "description": "Settings" } } },
+      "put": { "summary": "Update tenant settings (manufacturer_admin, super_admin)", "responses": { "200": { "description": "Updated" } } }
+    },
+    "/settings/users": {
+      "get": { "summary": "List tenant users (manufacturer_admin, super_admin)", "responses": { "200": { "description": "Users" } } },
+      "post": { "summary": "Create tenant user (manufacturer_admin, super_admin)", "responses": { "201": { "description": "Created" } } }
+    },
+    "/settings/audit-logs": {
+      "get": { "summary": "List tenant audit logs (manufacturer_admin, super_admin)", "responses": { "200": { "description": "Audit logs" } } }
+    }
+  }
+}

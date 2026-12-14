@@ -3,6 +3,7 @@ const CostCalculationService = require('../lib/CostCalculationService');
 const { toDecimal } = require('../utils/decimalUtils');
 const { getTenantContext } = require('../middleware/auth');
 const { parsePositiveInt, sanitizeSortBy, parseDecimalInput } = require('../utils/validation');
+const { parsePagination, buildPaginatedResponse } = require('../utils/pagination');
 
 const ALLOWED_RM_SORT_FIELDS = ['name', 'category', 'unit', 'currentPrice', 'createdAt', 'updatedAt'];
 
@@ -25,23 +26,29 @@ const getRawMaterials = async (req, res, next) => {
 
     if (search) {
       where.OR = [
-        { name: { contains: search } },
-        { category: { contains: search } },
-        { description: { contains: search } }
+        { name: { contains: search, mode: 'insensitive' } },
+        { category: { contains: search, mode: 'insensitive' } },
+        { description: { contains: search, mode: 'insensitive' } }
       ];
     }
 
     const safeSortBy = sanitizeSortBy(sortBy, ALLOWED_RM_SORT_FIELDS, 'name');
+    const dir = sortOrder.toLowerCase() === 'desc' ? 'desc' : 'asc';
+    const { isPaginated, page, limit, skip, take } = parsePagination(req.query);
 
-    const rawMaterials = await prisma.rawMaterial.findMany({
-      where,
-      orderBy: { [safeSortBy]: sortOrder.toLowerCase() === 'desc' ? 'desc' : 'asc' },
-      include: {
-        _count: {
-          select: { componentMaterials: true }
+    const [rawMaterials, totalRecords] = await Promise.all([
+      prisma.rawMaterial.findMany({
+        where,
+        orderBy: [{ [safeSortBy]: dir }, { id: 'asc' }],
+        ...(isPaginated ? { skip, take } : {}),
+        include: {
+          _count: {
+            select: { componentMaterials: true }
+          }
         }
-      }
-    });
+      }),
+      isPaginated ? prisma.rawMaterial.count({ where }) : Promise.resolve(0)
+    ]);
 
     const formatted = rawMaterials.map(rm => ({
       ...rm,
@@ -51,6 +58,10 @@ const getRawMaterials = async (req, res, next) => {
       priceChangePct: rm.priceChangePct ? toDecimal(rm.priceChangePct).toNumber() : 0,
       componentsCount: rm._count.componentMaterials
     }));
+
+    if (isPaginated) {
+      return res.json(buildPaginatedResponse(formatted, totalRecords, page, limit));
+    }
 
     res.json(formatted);
   } catch (error) {

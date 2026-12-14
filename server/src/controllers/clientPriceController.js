@@ -3,35 +3,66 @@ const CostCalculationService = require('../lib/CostCalculationService');
 const { toDecimal } = require('../utils/decimalUtils');
 const { getTenantContext } = require('../middleware/auth');
 const { parsePositiveInt, parseDecimalInput } = require('../utils/validation');
+const { parsePagination, buildPaginatedResponse } = require('../utils/pagination');
 
 // GET /api/client-prices
 const getClientPrices = async (req, res, next) => {
   try {
-    const { clientId, productId } = req.query;
+    const { clientId, productId, search, isActive, sortBy, sortOrder } = req.query;
     const { manufacturerId } = getTenantContext(req);
+    const { isPaginated, page, limit, skip, take } = parsePagination(req.query);
 
     const where = { manufacturerId };
     if (clientId) where.clientId = parsePositiveInt(clientId, 'clientId');
     if (productId) where.productId = parsePositiveInt(productId, 'productId');
+    if (isActive === 'true' || isActive === 'false') {
+      where.isActive = isActive === 'true';
+    }
+    if (search && String(search).trim()) {
+      const term = String(search).trim();
+      where.OR = [
+        { client: { name: { contains: term, mode: 'insensitive' } } },
+        { client: { code: { contains: term, mode: 'insensitive' } } },
+        { product: { name: { contains: term, mode: 'insensitive' } } },
+        { product: { sku: { contains: term, mode: 'insensitive' } } }
+      ];
+    }
 
-    const prices = await prisma.clientProductPrice.findMany({
+    const dir = String(sortOrder).toLowerCase() === 'desc' ? 'desc' : 'asc';
+    const orderByMap = {
+      clientName: [{ client: { name: dir } }, { product: { name: 'asc' } }, { id: 'asc' }],
+      productName: [{ product: { name: dir } }, { client: { name: 'asc' } }, { id: 'asc' }],
+      sellingPrice: [{ sellingPrice: dir }, { id: 'asc' }],
+      updatedAt: [{ updatedAt: dir }, { id: 'asc' }]
+    };
+    const orderBy = orderByMap[sortBy] || [{ client: { name: 'asc' } }, { product: { name: 'asc' } }, { id: 'asc' }];
+
+    const queryOptions = {
       where,
-      include: {
-        client: true,
-        product: true
+      select: {
+        id: true,
+        clientId: true,
+        productId: true,
+        sellingPrice: true,
+        isActive: true,
+        updatedAt: true,
+        client: { select: { name: true, code: true } },
+        product: { select: { name: true, sku: true, category: true, manufacturingCost: true, recommendedSellingPrice: true } }
       },
-      orderBy: [
-        { client: { name: 'asc' } },
-        { product: { name: 'asc' } }
-      ]
-    });
+      orderBy,
+      ...(isPaginated ? { skip, take } : {})
+    };
+
+    const [prices, totalRecords] = await Promise.all([
+      prisma.clientProductPrice.findMany(queryOptions),
+      isPaginated ? prisma.clientProductPrice.count({ where }) : Promise.resolve(0)
+    ]);
 
     const formatted = prices.map(cp => {
-      const cost = toDecimal(cp.product.manufacturingCost).toNumber();
-      const selling = toDecimal(cp.sellingPrice).toNumber();
-      const profit = selling - cost;
-      const margin = selling > 0 ? (profit / selling) * 100 : 0;
-      const markup = cost > 0 ? (profit / cost) * 100 : 0;
+      const metrics = CostCalculationService.calculateClientPriceMetrics(
+        cp.sellingPrice,
+        cp.product.manufacturingCost
+      );
 
       return {
         id: cp.id,
@@ -42,16 +73,20 @@ const getClientPrices = async (req, res, next) => {
         productName: cp.product.name,
         sku: cp.product.sku,
         category: cp.product.category,
-        manufacturingCost: cost,
+        manufacturingCost: toDecimal(cp.product.manufacturingCost).toNumber(),
         recommendedSellingPrice: toDecimal(cp.product.recommendedSellingPrice).toNumber(),
-        sellingPrice: selling,
-        profit: Number(profit.toFixed(2)),
-        markup: Number(markup.toFixed(2)),
-        profitMargin: Number(margin.toFixed(2)),
+        sellingPrice: toDecimal(cp.sellingPrice).toNumber(),
+        profit: Number(metrics.profit.toFixed(2)),
+        markup: Number(metrics.markup.toFixed(2)),
+        profitMargin: Number(metrics.profitMargin.toFixed(2)),
         isActive: cp.isActive,
         updatedAt: cp.updatedAt
       };
     });
+
+    if (isPaginated) {
+      return res.json(buildPaginatedResponse(formatted, totalRecords, page, limit));
+    }
 
     res.json(formatted);
   } catch (error) {
@@ -86,10 +121,10 @@ const upsertClientPrice = async (req, res, next) => {
         throw err;
       }
 
-      const cost = toDecimal(product.manufacturingCost);
-      const profit = price.minus(cost);
-      const markup = cost.greaterThan(0) ? profit.dividedBy(cost).times(100) : toDecimal(0);
-      const margin = price.greaterThan(0) ? profit.dividedBy(price).times(100) : toDecimal(0);
+      const { profit, markup, profitMargin: margin } = CostCalculationService.calculateClientPriceMetrics(
+        price,
+        product.manufacturingCost
+      );
 
       const existing = await tx.clientProductPrice.findFirst({
         where: {

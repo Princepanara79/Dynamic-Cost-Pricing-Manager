@@ -1,7 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 // removed original React import, { useState, useEffect } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import api from '../services/api';
+import { AuthContext } from '../context/AuthContext';
+import { invalidateSalesCascade } from '../lib/queryClient';
+import { useDebouncedValue } from '../hooks/useDebouncedValue';
+import Pagination from '../components/ui/Pagination';
 import { toast } from 'react-hot-toast';
 import { 
   FiDollarSign, FiPlus, FiSearch, FiCalendar, 
@@ -11,58 +16,79 @@ import AddSaleModal from '../components/AddSaleModal';
 
 const Sales = () => {
   const { t } = useTranslation();
-  const [sales, setSales] = useState([]);
-  const [clients, setClients] = useState([]);
-  const [products, setProducts] = useState([]);
+  const { user } = React.useContext(AuthContext);
+  const tenantId = user?.manufacturerId || 'default';
+
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebouncedValue(search, 300);
   const [selectedClient, setSelectedClient] = useState('');
   const [selectedProduct, setSelectedProduct] = useState('');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
-  const [loading, setLoading] = useState(true);
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(25);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
 
-  const fetchSales = async () => {
-    try {
-      setLoading(true);
-      const params = {};
-      if (search) params.search = search;
+  useEffect(() => {
+    setPage(1);
+  }, [debouncedSearch, selectedClient, selectedProduct, startDate, endDate]);
+
+  const { data: salesResult, isLoading: loading, refetch } = useQuery({
+    queryKey: ['sales', tenantId, { search: debouncedSearch, selectedClient, selectedProduct, startDate, endDate, page, limit }],
+    queryFn: async () => {
+      const params = { page, limit };
+      if (debouncedSearch) params.search = debouncedSearch;
       if (selectedClient) params.clientId = selectedClient;
       if (selectedProduct) params.productId = selectedProduct;
       if (startDate) params.startDate = startDate;
       if (endDate) params.endDate = endDate;
+      const res = await api.get('/sales', { params });
+      return res.data;
+    },
+    placeholderData: (prev) => prev,
+  });
 
-      const [salesRes, clientsRes, prodsRes] = await Promise.all([
-        api.get('/sales', { params }),
-        api.get('/clients'),
-        api.get('/products')
-      ]);
+  const { data: analytics } = useQuery({
+    queryKey: ['sales', tenantId, 'analytics', { startDate, endDate }],
+    queryFn: async () => {
+      const params = {};
+      if (startDate) params.startDate = startDate;
+      if (endDate) params.endDate = endDate;
+      const res = await api.get('/sales/analytics', { params });
+      return res.data;
+    },
+  });
 
-      setSales(salesRes.data);
-      setClients(clientsRes.data);
-      setProducts(prodsRes.data);
-    } catch (err) {
-      console.error(err);
-      toast.error('Failed to load sales transactions');
-    } finally {
-      setLoading(false);
-    }
+  const { data: clients = [] } = useQuery({
+    queryKey: ['clients', tenantId, 'dropdown'],
+    queryFn: async () => (await api.get('/clients')).data,
+  });
+
+  const { data: products = [] } = useQuery({
+    queryKey: ['products', tenantId, 'dropdown'],
+    queryFn: async () => (await api.get('/products')).data,
+  });
+
+  const sales = Array.isArray(salesResult) ? salesResult : (salesResult?.data || []);
+  const pagination = Array.isArray(salesResult) ? null : salesResult?.pagination;
+
+  const fetchSales = () => {
+    invalidateSalesCascade();
+    refetch();
   };
-
-  useEffect(() => {
-    fetchSales();
-  }, [selectedClient, selectedProduct, startDate, endDate]);
 
   const handleSearchSubmit = (e) => {
     e.preventDefault();
-    fetchSales();
+    setPage(1);
+    refetch();
   };
 
-  // Summary Metrics
-  const totalRevenue = sales.reduce((acc, s) => acc + s.revenue, 0);
-  const totalCost = sales.reduce((acc, s) => acc + s.totalCost, 0);
-  const totalProfit = sales.reduce((acc, s) => acc + s.profit, 0);
-  const totalUnits = sales.reduce((acc, s) => acc + s.quantity, 0);
+  // Summary Metrics (prefer full-dataset server analytics when no client/product/search filter narrows it)
+  const useAnalyticsTotals = !debouncedSearch && !selectedClient && !selectedProduct && analytics?.summary;
+  const totalRevenue = useAnalyticsTotals ? analytics.summary.totalRevenue : sales.reduce((acc, s) => acc + s.revenue, 0);
+  const totalCost = useAnalyticsTotals ? analytics.summary.totalCost : sales.reduce((acc, s) => acc + s.totalCost, 0);
+  const totalProfit = useAnalyticsTotals ? analytics.summary.totalProfit : sales.reduce((acc, s) => acc + s.profit, 0);
+  const totalUnits = useAnalyticsTotals ? analytics.summary.totalUnits : sales.reduce((acc, s) => acc + s.quantity, 0);
   const avgMargin = totalRevenue > 0 ? (totalProfit / totalRevenue) * 100 : 0;
 
   return (
@@ -271,6 +297,11 @@ const Sales = () => {
             </tbody>
           </table>
         </div>
+        <Pagination
+          pagination={pagination}
+          onPageChange={setPage}
+          onLimitChange={(newLimit) => { setLimit(newLimit); setPage(1); }}
+        />
       </div>
 
       {/* Add Sale Modal */}

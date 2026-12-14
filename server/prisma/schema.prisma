@@ -59,7 +59,7 @@ model UserSession {
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  @@index([userId])
+  @@index([userId, expiresAt])
   @@map("user_sessions")
 }
 
@@ -85,7 +85,8 @@ model RawMaterial {
   componentMaterials ComponentMaterial[]
 
   @@unique([manufacturerId, name])
-  @@index([manufacturerId])
+  @@index([manufacturerId, category])
+  @@index([manufacturerId, isArchived, name])
   @@map("raw_materials")
 }
 
@@ -102,6 +103,7 @@ model RawMaterialPriceHistory {
   rawMaterial  RawMaterial  @relation(fields: [rawMaterialId], references: [id], onDelete: Cascade)
   
   @@index([manufacturerId])
+  @@index([rawMaterialId, changedAt])
   @@map("raw_material_price_history")
 }
 
@@ -124,7 +126,7 @@ model Component {
   productComponents ProductComponent[]
 
   @@unique([manufacturerId, name])
-  @@index([manufacturerId])
+  @@index([manufacturerId, isArchived, name])
   @@map("components")
 }
 
@@ -139,6 +141,8 @@ model ComponentMaterial {
   component   Component   @relation(fields: [componentId], references: [id], onDelete: Cascade)
   rawMaterial RawMaterial @relation(fields: [rawMaterialId], references: [id])
 
+  @@index([componentId])
+  @@index([rawMaterialId])
   @@map("component_materials")
 }
 
@@ -181,7 +185,7 @@ model Product {
   packagingConfig PackagingConfig[]
 
   @@unique([manufacturerId, sku])
-  @@index([manufacturerId])
+  @@index([manufacturerId, isArchived, name])
   @@map("products")
 }
 
@@ -195,6 +199,8 @@ model ProductComponent {
   product   Product   @relation(fields: [productId], references: [id], onDelete: Cascade)
   component Component @relation(fields: [componentId], references: [id])
 
+  @@index([productId])
+  @@index([componentId])
   @@map("product_components")
 }
 
@@ -212,6 +218,8 @@ model PackagingConfig {
   parent   PackagingConfig? @relation("PackagingHierarchy", fields: [parentId], references: [id])
   children PackagingConfig[] @relation("PackagingHierarchy")
 
+  @@index([productId])
+  @@index([parentId])
   @@map("packaging_configs")
 }
 
@@ -237,7 +245,7 @@ model Client {
   sales         Sale[]
 
   @@unique([manufacturerId, code])
-  @@index([manufacturerId])
+  @@index([manufacturerId, isArchived, name])
   @@map("clients")
 }
 
@@ -258,7 +266,8 @@ model ClientProductPrice {
   product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
 
   @@unique([clientId, productId])
-  @@index([manufacturerId])
+  @@index([manufacturerId, clientId])
+  @@index([manufacturerId, productId])
   @@map("client_product_prices")
 }
 
@@ -295,6 +304,7 @@ model CostChangeHistory {
 
   product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
 
+  @@index([productId, manufacturerId, changedAt])
   @@index([manufacturerId])
   @@map("cost_change_history")
 }
@@ -322,7 +332,9 @@ model Sale {
   product      Product      @relation(fields: [productId], references: [id])
   user         User?        @relation("SaleUser", fields: [userId], references: [id])
 
-  @@index([manufacturerId])
+  @@index([manufacturerId, date])
+  @@index([manufacturerId, clientId])
+  @@index([manufacturerId, productId, date])
   @@map("sales")
 }
 
@@ -356,7 +368,7 @@ model AuditLog {
 
   user User? @relation(fields: [userId], references: [id])
 
-  @@index([manufacturerId])
+  @@index([manufacturerId, createdAt])
   @@map("audit_logs")
 }
 

@@ -2,7 +2,12 @@ import React, { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 // removed original React import, { useState, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
 import api from '../services/api';
+import { AuthContext } from '../context/AuthContext';
+import { invalidateCostCascade } from '../lib/queryClient';
+import { useDebouncedValue } from '../hooks/useDebouncedValue';
+import Pagination from '../components/ui/Pagination';
 import { toast } from 'react-hot-toast';
 import { 
   FiTool, FiPlus, FiSearch, FiEdit2, FiCopy, 
@@ -11,35 +16,42 @@ import {
 
 const Components = () => {
   const { t } = useTranslation();
-  const [components, setComponents] = useState([]);
+  const { user } = React.useContext(AuthContext);
+  const tenantId = user?.manufacturerId || 'default';
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebouncedValue(search, 300);
   const [status, setStatus] = useState('active');
-  const [loading, setLoading] = useState(true);
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(25);
   const navigate = useNavigate();
 
-  const fetchComponents = async () => {
-    try {
-      setLoading(true);
-      const params = { status };
-      if (search) params.search = search;
-
-      const res = await api.get('/components', { params });
-      setComponents(res.data);
-    } catch (err) {
-      console.error(err);
-      toast.error('Failed to load components');
-    } finally {
-      setLoading(false);
-    }
-  };
-
   useEffect(() => {
-    fetchComponents();
-  }, [status]);
+    setPage(1);
+  }, [status, debouncedSearch]);
+
+  const { data: compResult, isLoading: loading, refetch } = useQuery({
+    queryKey: ['components', tenantId, { status, search: debouncedSearch, page, limit }],
+    queryFn: async () => {
+      const params = { status, page, limit };
+      if (debouncedSearch) params.search = debouncedSearch;
+      const res = await api.get('/components', { params });
+      return res.data;
+    },
+    placeholderData: (prev) => prev,
+  });
+
+  const components = Array.isArray(compResult) ? compResult : (compResult?.data || []);
+  const pagination = Array.isArray(compResult) ? null : compResult?.pagination;
+
+  const fetchComponents = () => {
+    invalidateCostCascade();
+    refetch();
+  };
 
   const handleSearchSubmit = (e) => {
     e.preventDefault();
-    fetchComponents();
+    setPage(1);
+    refetch();
   };
 
   const handleDuplicate = async (comp) => {
@@ -220,6 +232,16 @@ const Components = () => {
           ))
         )}
       </div>
+
+      {pagination && (
+        <div className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden">
+          <Pagination
+            pagination={pagination}
+            onPageChange={setPage}
+            onLimitChange={(newLimit) => { setLimit(newLimit); setPage(1); }}
+          />
+        </div>
+      )}
     </div>
   );
 };

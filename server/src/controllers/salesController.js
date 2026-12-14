@@ -3,6 +3,7 @@ const CostCalculationService = require('../lib/CostCalculationService');
 const { toDecimal } = require('../utils/decimalUtils');
 const { getTenantContext } = require('../middleware/auth');
 const { parsePositiveInt, sanitizeSortBy, parseDecimalInput, parseValidDate } = require('../utils/validation');
+const { parsePagination, buildPaginatedResponse } = require('../utils/pagination');
 
 const ALLOWED_SALE_SORT_FIELDS = ['date', 'quantity', 'sellingPrice', 'revenue', 'profit', 'createdAt'];
 
@@ -24,24 +25,30 @@ const getSales = async (req, res, next) => {
 
     if (search) {
       where.OR = [
-        { client: { name: { contains: search } } },
-        { product: { name: { contains: search } } },
-        { product: { sku: { contains: search } } },
-        { notes: { contains: search } }
+        { client: { name: { contains: search, mode: 'insensitive' } } },
+        { product: { name: { contains: search, mode: 'insensitive' } } },
+        { product: { sku: { contains: search, mode: 'insensitive' } } },
+        { notes: { contains: search, mode: 'insensitive' } }
       ];
     }
 
     const safeSortBy = sanitizeSortBy(sortBy, ALLOWED_SALE_SORT_FIELDS, 'date');
+    const dir = sortOrder.toLowerCase() === 'asc' ? 'asc' : 'desc';
+    const { isPaginated, page, limit, skip, take } = parsePagination(req.query);
 
-    const sales = await prisma.sale.findMany({
-      where,
-      orderBy: { [safeSortBy]: sortOrder.toLowerCase() === 'asc' ? 'asc' : 'desc' },
-      include: {
-        client: true,
-        product: true,
-        user: { select: { id: true, name: true, email: true } }
-      }
-    });
+    const [sales, totalRecords] = await Promise.all([
+      prisma.sale.findMany({
+        where,
+        orderBy: [{ [safeSortBy]: dir }, { id: 'desc' }],
+        ...(isPaginated ? { skip, take } : {}),
+        include: {
+          client: { select: { id: true, name: true, code: true } },
+          product: { select: { id: true, name: true, sku: true, category: true } },
+          user: { select: { id: true, name: true, email: true } }
+        }
+      }),
+      isPaginated ? prisma.sale.count({ where }) : Promise.resolve(0)
+    ]);
 
     const formatted = sales.map(s => ({
       id: s.id,
@@ -63,6 +70,10 @@ const getSales = async (req, res, next) => {
       notes: s.notes,
       recordedBy: s.user?.name || 'System'
     }));
+
+    if (isPaginated) {
+      return res.json(buildPaginatedResponse(formatted, totalRecords, page, limit));
+    }
 
     res.json(formatted);
   } catch (error) {
@@ -128,43 +139,20 @@ const createSale = async (req, res, next) => {
       const saleQty = saleQtyInput;
 
       // Resolve historical manufacturing cost effective at saleDate
-      let lockedCostAtSale = toDecimal(product.manufacturingCost);
-      if (date) {
-        const productCreatedDay = new Date(product.createdAt.toISOString().slice(0, 10));
-        const saleDay = new Date(saleDate.toISOString().slice(0, 10));
-        if (saleDay < productCreatedDay) {
-          const err = new Error('Sale date cannot precede product creation date');
-          err.statusCode = 400;
-          throw err;
-        }
+      const lockedCostAtSale = await CostCalculationService.resolveHistoricalCostAtSale(
+        tx,
+        product,
+        manufacturerId,
+        saleDate,
+        Boolean(date)
+      );
 
-        const firstChangeAfterSale = await tx.costChangeHistory.findFirst({
-          where: {
-            productId: parsedProductId,
-            manufacturerId,
-            changedAt: { gt: saleDate }
-          },
-          orderBy: { changedAt: 'asc' }
-        });
-
-        if (firstChangeAfterSale) {
-          lockedCostAtSale = toDecimal(firstChangeAfterSale.previousCost);
-        } else if (
-          product.lastRecalculatedAt &&
-          new Date(product.lastRecalculatedAt.toISOString().slice(0, 10)) > saleDay
-        ) {
-          // Product cost was recalculated on a later calendar day without a cost history record
-          const err = new Error('Historical manufacturing cost is unavailable for the requested backdated sale date');
-          err.statusCode = 400;
-          throw err;
-        }
-      }
-      const saleRevenue = saleQty.times(resolvedSellingPrice);
-      const saleTotalCost = saleQty.times(lockedCostAtSale);
-      const saleProfit = saleRevenue.minus(saleTotalCost);
-      const saleProfitMargin = saleRevenue.greaterThan(0)
-        ? saleProfit.dividedBy(saleRevenue).times(100)
-        : toDecimal(0);
+      const {
+        revenue: saleRevenue,
+        totalCost: saleTotalCost,
+        profit: saleProfit,
+        profitMargin: saleProfitMargin
+      } = CostCalculationService.calculateSaleFinancials(saleQty, resolvedSellingPrice, lockedCostAtSale);
 
       const createdSale = await tx.sale.create({
         data: {
@@ -234,61 +222,52 @@ const createSale = async (req, res, next) => {
 const getSalesAnalytics = async (req, res, next) => {
   try {
     const { manufacturerId } = getTenantContext(req);
-    
-    const sales = await prisma.sale.findMany({
-      where: { manufacturerId },
-      include: { client: true, product: true },
-      orderBy: { date: 'asc' }
-    });
 
-    let totalRevenue = 0;
-    let totalCost = 0;
-    let totalProfit = 0;
+    const [summaryAgg, monthlyRows, productRows, clientRows] = await Promise.all([
+      prisma.sale.aggregate({
+        where: { manufacturerId },
+        _sum: { revenue: true, totalCost: true, profit: true, quantity: true },
+        _count: { _all: true }
+      }),
+      prisma.$queryRaw`
+        SELECT
+          TO_CHAR(date_trunc('month', "date"), 'YYYY-MM') AS month,
+          COALESCE(SUM(revenue), 0)::float8 AS revenue,
+          COALESCE(SUM("totalCost"), 0)::float8 AS cost,
+          COALESCE(SUM(profit), 0)::float8 AS profit,
+          COALESCE(SUM(quantity), 0)::float8 AS units
+        FROM sales
+        WHERE "manufacturerId" = ${Number(manufacturerId)}::int
+        GROUP BY date_trunc('month', "date")
+        ORDER BY date_trunc('month', "date") ASC
+      `,
+      prisma.$queryRaw`
+        SELECT
+          p.name, p.sku,
+          COALESCE(SUM(s.revenue), 0)::float8 AS revenue,
+          COALESCE(SUM(s.profit), 0)::float8 AS profit,
+          COALESCE(SUM(s.quantity), 0)::float8 AS units
+        FROM sales s
+        JOIN products p ON p.id = s."productId"
+        WHERE s."manufacturerId" = ${Number(manufacturerId)}::int
+        GROUP BY p.id, p.name, p.sku
+      `,
+      prisma.$queryRaw`
+        SELECT
+          c.name, c.code,
+          COALESCE(SUM(s.revenue), 0)::float8 AS revenue,
+          COALESCE(SUM(s.profit), 0)::float8 AS profit,
+          COALESCE(SUM(s.quantity), 0)::float8 AS units
+        FROM sales s
+        JOIN clients c ON c.id = s."clientId"
+        WHERE s."manufacturerId" = ${Number(manufacturerId)}::int
+        GROUP BY c.id, c.name, c.code
+      `
+    ]);
 
-    const monthlyMap = new Map();
-    const productMap = new Map();
-    const clientMap = new Map();
-
-    for (const s of sales) {
-      const rev = toDecimal(s.revenue).toNumber();
-      const cost = toDecimal(s.totalCost).toNumber();
-      const profit = toDecimal(s.profit).toNumber();
-      const qty = toDecimal(s.quantity).toNumber();
-
-      totalRevenue += rev;
-      totalCost += cost;
-      totalProfit += profit;
-
-      // Group by Month (YYYY-MM)
-      const monthKey = new Date(s.date).toISOString().slice(0, 7);
-      if (!monthlyMap.has(monthKey)) {
-        monthlyMap.set(monthKey, { month: monthKey, revenue: 0, cost: 0, profit: 0, units: 0 });
-      }
-      const m = monthlyMap.get(monthKey);
-      m.revenue += rev;
-      m.cost += cost;
-      m.profit += profit;
-      m.units += qty;
-
-      // Group by Product
-      if (!productMap.has(s.productId)) {
-        productMap.set(s.productId, { name: s.product.name, sku: s.product.sku, revenue: 0, profit: 0, units: 0 });
-      }
-      const p = productMap.get(s.productId);
-      p.revenue += rev;
-      p.profit += profit;
-      p.units += qty;
-
-      // Group by Client
-      if (!clientMap.has(s.clientId)) {
-        clientMap.set(s.clientId, { name: s.client.name, code: s.client.code, revenue: 0, profit: 0, units: 0 });
-      }
-      const c = clientMap.get(s.clientId);
-      c.revenue += rev;
-      c.profit += profit;
-      c.units += qty;
-    }
-
+    const totalRevenue = toDecimal(summaryAgg._sum.revenue || 0).toNumber();
+    const totalCost = toDecimal(summaryAgg._sum.totalCost || 0).toNumber();
+    const totalProfit = toDecimal(summaryAgg._sum.profit || 0).toNumber();
     const overallMargin = totalRevenue > 0 ? (totalProfit / totalRevenue) * 100 : 0;
 
     res.json({
@@ -297,23 +276,29 @@ const getSalesAnalytics = async (req, res, next) => {
         totalCost: Number(totalCost.toFixed(2)),
         totalProfit: Number(totalProfit.toFixed(2)),
         averageProfitMargin: Number(overallMargin.toFixed(2)),
-        totalSalesCount: sales.length
+        totalSalesCount: summaryAgg._count._all,
+        totalUnits: Number(summaryAgg._sum.quantity || 0)
       },
-      monthlyTrends: Array.from(monthlyMap.values()).map(m => ({
-        ...m,
-        revenue: Number(m.revenue.toFixed(2)),
-        cost: Number(m.cost.toFixed(2)),
-        profit: Number(m.profit.toFixed(2))
+      monthlyTrends: monthlyRows.map(m => ({
+        month: m.month,
+        revenue: Number(Number(m.revenue).toFixed(2)),
+        cost: Number(Number(m.cost).toFixed(2)),
+        profit: Number(Number(m.profit).toFixed(2)),
+        units: Number(m.units)
       })),
-      productBreakdown: Array.from(productMap.values()).map(p => ({
-        ...p,
-        revenue: Number(p.revenue.toFixed(2)),
-        profit: Number(p.profit.toFixed(2))
+      productBreakdown: productRows.map(p => ({
+        name: p.name,
+        sku: p.sku,
+        revenue: Number(Number(p.revenue).toFixed(2)),
+        profit: Number(Number(p.profit).toFixed(2)),
+        units: Number(p.units)
       })),
-      clientBreakdown: Array.from(clientMap.values()).map(c => ({
-        ...c,
-        revenue: Number(c.revenue.toFixed(2)),
-        profit: Number(c.profit.toFixed(2))
+      clientBreakdown: clientRows.map(c => ({
+        name: c.name,
+        code: c.code,
+        revenue: Number(Number(c.revenue).toFixed(2)),
+        profit: Number(Number(c.profit).toFixed(2)),
+        units: Number(c.units)
       }))
     });
   } catch (error) {

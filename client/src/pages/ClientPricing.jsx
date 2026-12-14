@@ -2,7 +2,11 @@ import React, { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 // removed original React import, { useState, useEffect } from 'react';
 import { useSearchParams, Link } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
 import api from '../services/api';
+import { AuthContext } from '../context/AuthContext';
+import { invalidateCostCascade } from '../lib/queryClient';
+import Pagination from '../components/ui/Pagination';
 import { toast } from 'react-hot-toast';
 import { 
   FiDollarSign, FiPlus, FiEdit2, FiTrash2, FiSearch, 
@@ -11,15 +15,15 @@ import {
 
 const ClientPricing = () => {
   const { t } = useTranslation();
+  const { user } = React.useContext(AuthContext);
+  const tenantId = user?.manufacturerId || 'default';
   const [searchParams] = useSearchParams();
   const initialClientId = searchParams.get('clientId') || '';
 
-  const [prices, setPrices] = useState([]);
-  const [clients, setClients] = useState([]);
-  const [products, setProducts] = useState([]);
   const [selectedClientFilter, setSelectedClientFilter] = useState(initialClientId);
   const [selectedProductFilter, setSelectedProductFilter] = useState('');
-  const [loading, setLoading] = useState(true);
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(25);
 
   // Modal State
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -28,33 +32,39 @@ const ClientPricing = () => {
   const [modalPrice, setModalPrice] = useState('');
   const [saving, setSaving] = useState(false);
 
-  const fetchData = async () => {
-    try {
-      setLoading(true);
-      const params = {};
+  useEffect(() => {
+    setPage(1);
+  }, [selectedClientFilter, selectedProductFilter]);
+
+  const { data: pricesResult, isLoading: loading, refetch } = useQuery({
+    queryKey: ['client-prices', tenantId, { clientId: selectedClientFilter, productId: selectedProductFilter, page, limit }],
+    queryFn: async () => {
+      const params = { page, limit };
       if (selectedClientFilter) params.clientId = selectedClientFilter;
       if (selectedProductFilter) params.productId = selectedProductFilter;
+      const res = await api.get('/client-prices', { params });
+      return res.data;
+    },
+    placeholderData: (prev) => prev,
+  });
 
-      const [pricesRes, clientsRes, prodsRes] = await Promise.all([
-        api.get('/client-prices', { params }),
-        api.get('/clients'),
-        api.get('/products')
-      ]);
+  const { data: clients = [] } = useQuery({
+    queryKey: ['clients', tenantId, 'dropdown'],
+    queryFn: async () => (await api.get('/clients')).data,
+  });
 
-      setPrices(pricesRes.data);
-      setClients(clientsRes.data);
-      setProducts(prodsRes.data);
-    } catch (err) {
-      console.error(err);
-      toast.error('Failed to load client pricing matrix');
-    } finally {
-      setLoading(false);
-    }
+  const { data: products = [] } = useQuery({
+    queryKey: ['products', tenantId, 'dropdown'],
+    queryFn: async () => (await api.get('/products')).data,
+  });
+
+  const prices = Array.isArray(pricesResult) ? pricesResult : (pricesResult?.data || []);
+  const pagination = Array.isArray(pricesResult) ? null : pricesResult?.pagination;
+
+  const fetchData = () => {
+    invalidateCostCascade();
+    refetch();
   };
-
-  useEffect(() => {
-    fetchData();
-  }, [selectedClientFilter, selectedProductFilter]);
 
   const handleOpenModal = (cp = null) => {
     if (cp) {
@@ -284,6 +294,11 @@ const ClientPricing = () => {
             </tbody>
           </table>
         </div>
+        <Pagination
+          pagination={pagination}
+          onPageChange={setPage}
+          onLimitChange={(newLimit) => { setLimit(newLimit); setPage(1); }}
+        />
       </div>
 
       {/* Set Client Custom Price Modal */}

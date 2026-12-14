@@ -186,32 +186,34 @@ const getClientProfitReport = async (req, res, next) => {
     const { manufacturerId } = getTenantContext(req);
     const { format } = req.query;
 
-    const clients = await prisma.client.findMany({
-      where: { isArchived: false, manufacturerId },
-      include: {
-        sales: {
-          include: { product: true }
+    const [clients, salesGrouped] = await Promise.all([
+      prisma.client.findMany({
+        where: { isArchived: false, manufacturerId },
+        select: {
+          id: true,
+          name: true,
+          code: true,
+          contact: true,
+          email: true,
+          _count: { select: { productPrices: true } }
         },
-        productPrices: {
-          include: { product: true }
-        }
-      },
-      orderBy: { name: 'asc' }
-    });
+        orderBy: { name: 'asc' }
+      }),
+      prisma.sale.groupBy({
+        by: ['clientId'],
+        where: { manufacturerId },
+        _sum: { revenue: true, totalCost: true, profit: true, quantity: true }
+      })
+    ]);
+
+    const salesByClient = new Map(salesGrouped.map(s => [s.clientId, s._sum]));
 
     const reportData = clients.map(c => {
-      let revenue = 0;
-      let totalCost = 0;
-      let profit = 0;
-      let units = 0;
-
-      for (const s of c.sales) {
-        revenue += toDecimal(s.revenue).toNumber();
-        totalCost += toDecimal(s.totalCost).toNumber();
-        profit += toDecimal(s.profit).toNumber();
-        units += toDecimal(s.quantity).toNumber();
-      }
-
+      const sums = salesByClient.get(c.id);
+      const revenue = toDecimal(sums?.revenue || 0).toNumber();
+      const totalCost = toDecimal(sums?.totalCost || 0).toNumber();
+      const profit = toDecimal(sums?.profit || 0).toNumber();
+      const units = toDecimal(sums?.quantity || 0).toNumber();
       const margin = revenue > 0 ? (profit / revenue) * 100 : 0;
 
       return {
@@ -225,7 +227,7 @@ const getClientProfitReport = async (req, res, next) => {
         totalCost: Number(totalCost.toFixed(2)),
         totalProfit: Number(profit.toFixed(2)),
         profitMargin: Number(margin.toFixed(2)),
-        configuredProductsCount: c.productPrices.length
+        configuredProductsCount: c._count.productPrices
       };
     });
 

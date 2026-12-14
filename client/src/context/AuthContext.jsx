@@ -1,5 +1,6 @@
 import React, { createContext, useState, useEffect } from 'react';
 import api, { setAccessToken, restoreAuthSession } from '../services/api';
+import { queryClient } from '../lib/queryClient';
 import { toast } from 'react-hot-toast';
 
 export const AuthContext = createContext();
@@ -35,6 +36,8 @@ export const AuthProvider = ({ children }) => {
     try {
       const res = await api.post('/auth/login', { email, password });
       const newToken = res.data.accessToken || res.data.token;
+      await queryClient.cancelQueries();
+      queryClient.clear();
       setAccessToken(newToken);
       setToken(newToken);
       setUser(res.data.user);
@@ -50,6 +53,8 @@ export const AuthProvider = ({ children }) => {
     try {
       const res = await api.post('/auth/register', { name, email, password, companyName });
       const newToken = res.data.accessToken || res.data.token;
+      await queryClient.cancelQueries();
+      queryClient.clear();
       setAccessToken(newToken);
       setToken(newToken);
       setUser(res.data.user);
@@ -67,6 +72,8 @@ export const AuthProvider = ({ children }) => {
     } catch {
       // Ignore network errors on logout
     } finally {
+      await queryClient.cancelQueries();
+      queryClient.clear();
       setAccessToken(null);
       setToken(null);
       setUser(null);

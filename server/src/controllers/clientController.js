@@ -2,6 +2,7 @@ const prisma = require('../lib/prisma');
 const { toDecimal } = require('../utils/decimalUtils');
 const { getTenantContext } = require('../middleware/auth');
 const { parsePositiveInt, sanitizeSortBy } = require('../utils/validation');
+const { parsePagination, buildPaginatedResponse } = require('../utils/pagination');
 
 const ALLOWED_CLIENT_SORT_FIELDS = ['name', 'code', 'createdAt', 'updatedAt'];
 
@@ -20,39 +21,46 @@ const getClients = async (req, res, next) => {
 
     if (search) {
       where.OR = [
-        { name: { contains: search } },
-        { code: { contains: search } },
-        { contact: { contains: search } },
-        { email: { contains: search } },
-        { phone: { contains: search } }
+        { name: { contains: search, mode: 'insensitive' } },
+        { code: { contains: search, mode: 'insensitive' } },
+        { contact: { contains: search, mode: 'insensitive' } },
+        { email: { contains: search, mode: 'insensitive' } },
+        { phone: { contains: search, mode: 'insensitive' } }
       ];
     }
 
     const safeSortBy = sanitizeSortBy(sortBy, ALLOWED_CLIENT_SORT_FIELDS, 'name');
+    const dir = sortOrder.toLowerCase() === 'desc' ? 'desc' : 'asc';
+    const { isPaginated, page, limit, skip, take } = parsePagination(req.query);
 
-    const clients = await prisma.client.findMany({
-      where,
-      orderBy: { [safeSortBy]: sortOrder.toLowerCase() === 'desc' ? 'desc' : 'asc' },
-      include: {
-        productPrices: {
-          include: { product: true }
-        },
-        sales: true,
-        _count: {
-          select: { productPrices: true, sales: true }
+    const [clients, totalRecords] = await Promise.all([
+      prisma.client.findMany({
+        where,
+        orderBy: [{ [safeSortBy]: dir }, { id: 'asc' }],
+        ...(isPaginated ? { skip, take } : {}),
+        include: {
+          _count: {
+            select: { productPrices: true, sales: true }
+          }
         }
-      }
-    });
+      }),
+      isPaginated ? prisma.client.count({ where }) : Promise.resolve(0)
+    ]);
+
+    const clientIds = clients.map(c => c.id);
+    const salesSums = clientIds.length > 0
+      ? await prisma.sale.groupBy({
+          by: ['clientId'],
+          where: { manufacturerId, clientId: { in: clientIds } },
+          _sum: { revenue: true, profit: true }
+        })
+      : [];
+    const salesMap = new Map(salesSums.map(s => [s.clientId, s._sum]));
 
     const formatted = clients.map(c => {
-      let totalRevenue = 0;
-      let totalProfit = 0;
-
-      for (const s of c.sales) {
-        totalRevenue += toDecimal(s.revenue).toNumber();
-        totalProfit += toDecimal(s.profit).toNumber();
-      }
-
+      const sums = salesMap.get(c.id);
+      const totalRevenue = toDecimal(sums?.revenue || 0).toNumber();
+      const totalProfit = toDecimal(sums?.profit || 0).toNumber();
       const avgMargin = totalRevenue > 0 ? (totalProfit / totalRevenue) * 100 : 0;
 
       return {
@@ -74,6 +82,10 @@ const getClients = async (req, res, next) => {
         updatedAt: c.updatedAt
       };
     });
+
+    if (isPaginated) {
+      return res.json(buildPaginatedResponse(formatted, totalRecords, page, limit));
+    }
 
     res.json(formatted);
   } catch (error) {

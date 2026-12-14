@@ -1,6 +1,11 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useContext, useEffect } from 'react';
 import { Link } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
 import api from '../services/api';
+import { AuthContext } from '../context/AuthContext';
+import { invalidateSalesCascade } from '../lib/queryClient';
+import { useDebouncedValue } from '../hooks/useDebouncedValue';
+import Pagination from '../components/ui/Pagination';
 import { toast } from 'react-hot-toast';
 import { 
   FiUsers, FiPlus, FiSearch, FiEdit2, FiTrash2, 
@@ -9,36 +14,43 @@ import {
 import ClientModal from '../components/ClientModal';
 
 const Clients = () => {
-  const [clients, setClients] = useState([]);
+  const { user } = useContext(AuthContext);
+  const tenantId = user?.manufacturerId || 'default';
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebouncedValue(search, 300);
   const [status, setStatus] = useState('active');
-  const [loading, setLoading] = useState(true);
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(25);
   const [modalClient, setModalClient] = useState(null);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
 
-  const fetchClients = async () => {
-    try {
-      setLoading(true);
-      const params = { status };
-      if (search) params.search = search;
-
-      const res = await api.get('/clients', { params });
-      setClients(res.data);
-    } catch (err) {
-      console.error(err);
-      toast.error('Failed to load clients');
-    } finally {
-      setLoading(false);
-    }
-  };
-
   useEffect(() => {
-    fetchClients();
-  }, [status]);
+    setPage(1);
+  }, [status, debouncedSearch]);
+
+  const { data: clientResult, isLoading: loading, refetch } = useQuery({
+    queryKey: ['clients', tenantId, { status, search: debouncedSearch, page, limit }],
+    queryFn: async () => {
+      const params = { status, page, limit };
+      if (debouncedSearch) params.search = debouncedSearch;
+      const res = await api.get('/clients', { params });
+      return res.data;
+    },
+    placeholderData: (prev) => prev,
+  });
+
+  const clients = Array.isArray(clientResult) ? clientResult : (clientResult?.data || []);
+  const pagination = Array.isArray(clientResult) ? null : clientResult?.pagination;
+
+  const fetchClients = () => {
+    invalidateSalesCascade();
+    refetch();
+  };
 
   const handleSearchSubmit = (e) => {
     e.preventDefault();
-    fetchClients();
+    setPage(1);
+    refetch();
   };
 
   const handleDelete = async (client) => {
@@ -214,6 +226,16 @@ const Clients = () => {
           ))
         )}
       </div>
+
+      {pagination && (
+        <div className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden">
+          <Pagination
+            pagination={pagination}
+            onPageChange={setPage}
+            onLimitChange={(newLimit) => { setLimit(newLimit); setPage(1); }}
+          />
+        </div>
+      )}
 
       {/* Add / Edit Client Modal */}
       <ClientModal

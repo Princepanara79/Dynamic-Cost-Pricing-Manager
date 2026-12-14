@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 // removed original React import, { useState, useEffect } from 'react';
 import { useNavigate, useParams, Link } from 'react-router-dom';
 import api from '../services/api';
+import { invalidateCostCascade } from '../lib/queryClient';
 import { toast } from 'react-hot-toast';
 import { FiTool, FiPlus, FiTrash2, FiArrowLeft, FiSave, FiDollarSign } from 'react-icons/fi';
 
@@ -176,6 +177,7 @@ const ComponentForm = () => {
         await api.post('/components', payload);
         toast.success('Component BOM created successfully!');
       }
+      invalidateCostCascade();
       navigate('/components');
     } catch (err) {
       console.error(err);

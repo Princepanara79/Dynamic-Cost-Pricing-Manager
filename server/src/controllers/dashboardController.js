@@ -14,7 +14,8 @@ const getDashboardData = async (req, res, next) => {
       totalClients,
       products,
       recentPriceChanges,
-      sales,
+      salesAgg,
+      monthlySalesRows,
       clients
     ] = await Promise.all([
       prisma.product.count({ where: { isArchived: false, manufacturerId } }),
@@ -23,24 +24,52 @@ const getDashboardData = async (req, res, next) => {
       prisma.client.count({ where: { isArchived: false, manufacturerId } }),
       prisma.product.findMany({
         where: { isArchived: false, manufacturerId },
-        include: { clientPrices: true }
+        select: {
+          id: true,
+          name: true,
+          sku: true,
+          category: true,
+          manufacturingCost: true,
+          previousManufacturingCost: true,
+          recommendedSellingPrice: true,
+          givenSellingPrice: true
+        }
       }),
       prisma.rawMaterialPriceHistory.findMany({
         where: { manufacturerId },
         take: 10,
         orderBy: { changedAt: 'desc' },
-        include: { rawMaterial: true }
+        include: {
+          rawMaterial: { select: { id: true, name: true, category: true, unit: true } }
+        }
       }),
-      prisma.sale.findMany({
+      prisma.sale.aggregate({
         where: { manufacturerId },
-        orderBy: { date: 'asc' },
-        include: { client: true, product: true }
+        _sum: { revenue: true, totalCost: true, profit: true }
       }),
+      prisma.$queryRaw`
+        SELECT
+          TO_CHAR(date_trunc('month', "date"), 'Mon YYYY') AS month,
+          date_trunc('month', "date") AS month_date,
+          COALESCE(SUM(revenue), 0)::float8 AS revenue,
+          COALESCE(SUM("totalCost"), 0)::float8 AS cost,
+          COALESCE(SUM(profit), 0)::float8 AS profit
+        FROM sales
+        WHERE "manufacturerId" = ${Number(manufacturerId)}::int
+        GROUP BY date_trunc('month', "date")
+        ORDER BY month_date ASC
+      `,
       prisma.client.findMany({
         where: { isArchived: false, manufacturerId },
-        include: {
+        select: {
+          id: true,
+          name: true,
+          code: true,
           productPrices: {
-            include: { product: true }
+            select: {
+              sellingPrice: true,
+              product: { select: { manufacturingCost: true, isArchived: true } }
+            }
           }
         }
       })
@@ -96,32 +125,17 @@ const getDashboardData = async (req, res, next) => {
 
     const avgMfgCost = totalProducts > 0 ? totalMfgCostSum / totalProducts : 0;
 
-    // Sales metrics
-    let totalRevenue = 0;
-    let totalCost = 0;
-    let totalProfit = 0;
-
-    const monthlyMap = new Map();
-    for (const s of sales) {
-      const rev = toDecimal(s.revenue).toNumber();
-      const cost = toDecimal(s.totalCost).toNumber();
-      const prof = toDecimal(s.profit).toNumber();
-
-      totalRevenue += rev;
-      totalCost += cost;
-      totalProfit += prof;
-
-      const mKey = new Date(s.date).toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
-      if (!monthlyMap.has(mKey)) {
-        monthlyMap.set(mKey, { month: mKey, revenue: 0, cost: 0, profit: 0 });
-      }
-      const mObj = monthlyMap.get(mKey);
-      mObj.revenue += rev;
-      mObj.cost += cost;
-      mObj.profit += prof;
-    }
-
+    // Sales metrics (database-aggregated)
+    const totalRevenue = toDecimal(salesAgg._sum.revenue || 0).toNumber();
+    const totalProfit = toDecimal(salesAgg._sum.profit || 0).toNumber();
     const avgProfitMargin = totalRevenue > 0 ? (totalProfit / totalRevenue) * 100 : 0;
+
+    const monthlyTrends = monthlySalesRows.map(m => ({
+      month: m.month,
+      revenue: Number(Number(m.revenue).toFixed(2)),
+      cost: Number(Number(m.cost).toFixed(2)),
+      profit: Number(Number(m.profit).toFixed(2))
+    }));
 
     // Recent raw material price changes formatted
     const formattedRecentChanges = recentPriceChanges.map(rc => {
@@ -181,12 +195,7 @@ const getDashboardData = async (req, res, next) => {
       },
       recentPriceChanges: formattedRecentChanges,
       productsRequiringAttention,
-      monthlyTrends: Array.from(monthlyMap.values()).map(m => ({
-        ...m,
-        revenue: Number(m.revenue.toFixed(2)),
-        cost: Number(m.cost.toFixed(2)),
-        profit: Number(m.profit.toFixed(2))
-      })),
+      monthlyTrends,
       clientProfitData
     });
   } catch (error) {
