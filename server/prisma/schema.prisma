@@ -8,13 +8,24 @@ datasource db {
 }
 
 model Manufacturer {
-  id        Int      @id @default(autoincrement())
-  name      String
-  email     String?
-  phone     String?
-  address   String?
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id                  Int      @id @default(autoincrement())
+  name                String
+  email               String?
+  phone               String?
+  address             String?
+  gstin               String?
+  state               String?
+  stateCode           String?
+  gstRegistered       Boolean  @default(false)
+  defaultTaxRate      Decimal  @default(0)
+  taxInclusive        Boolean  @default(false)
+  logoUrl             String?
+  quotationPrefix     String   @default("QT")
+  quotationSeq        Int      @default(0)
+  allowSelfApproval   Boolean  @default(false)
+  defaultMinMarginPct Decimal  @default(15)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
 
   users             User[]
   rawMaterials      RawMaterial[]
@@ -23,6 +34,9 @@ model Manufacturer {
   clients           Client[]
   sales             Sale[]
   whatIfScenarios   WhatIfScenario[]
+  suppliers         Supplier[]
+  quotations        Quotation[]
+  productionBatches ProductionBatch[]
   
   @@map("manufacturers")
 }
@@ -67,12 +81,18 @@ model RawMaterial {
   id             Int       @id @default(autoincrement())
   manufacturerId Int
   name           String
+  code           String?
   category       String
   unit           String
   currentPrice   Decimal
   previousPrice  Decimal?
   priceChange    Decimal?
   priceChangePct Decimal?
+  minStockLevel  Decimal   @default(0)
+  reorderLevel   Decimal   @default(0)
+  onHandQty      Decimal   @default(0)
+  reservedQty    Decimal   @default(0)
+  weightedAvgCost Decimal  @default(0)
   description    String?
   status         String    @default("active")
   isArchived     Boolean   @default(false)
@@ -80,9 +100,12 @@ model RawMaterial {
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
 
-  manufacturer       Manufacturer              @relation(fields: [manufacturerId], references: [id], onDelete: Cascade)
-  priceHistory       RawMaterialPriceHistory[]
-  componentMaterials ComponentMaterial[]
+  manufacturer          Manufacturer              @relation(fields: [manufacturerId], references: [id], onDelete: Cascade)
+  priceHistory          RawMaterialPriceHistory[]
+  componentMaterials    ComponentMaterial[]
+  supplierMaterials     SupplierMaterial[]
+  inventoryTransactions InventoryTransaction[]
+  batchConsumptions     BatchMaterialConsumption[]
 
   @@unique([manufacturerId, name])
   @@index([manufacturerId, category])
@@ -174,15 +197,23 @@ model Product {
   status                  String    @default("active")
   isArchived              Boolean   @default(false)
   archivedAt              DateTime?
+  hsnCode                 String?
+  taxRate                 Decimal?
+  isTaxExempt             Boolean   @default(false)
+  taxCategory             String?
+  minMarginPct            Decimal?
   createdAt               DateTime  @default(now())
   updatedAt               DateTime  @updatedAt
 
-  manufacturer    Manufacturer         @relation(fields: [manufacturerId], references: [id], onDelete: Cascade)
-  components      ProductComponent[]
-  clientPrices    ClientProductPrice[]
-  costHistory     CostChangeHistory[]
-  sales           Sale[]
-  packagingConfig PackagingConfig[]
+  manufacturer      Manufacturer         @relation(fields: [manufacturerId], references: [id], onDelete: Cascade)
+  components        ProductComponent[]
+  clientPrices      ClientProductPrice[]
+  costHistory       CostChangeHistory[]
+  sales             Sale[]
+  packagingConfig   PackagingConfig[]
+  pricingTiers      PricingTier[]
+  quotationItems    QuotationItem[]
+  productionBatches ProductionBatch[]
 
   @@unique([manufacturerId, sku])
   @@index([manufacturerId, isArchived, name])
@@ -230,19 +261,26 @@ model Client {
   code           String
   contact        String?
   email          String?
-  phone          String?
-  address        String?
-  notes          String?
-  status         String    @default("active")
-  isArchived     Boolean   @default(false)
-  archivedAt     DateTime?
-  createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  phone           String?
+  address         String?
+  gstin           String?
+  billingState    String?
+  shippingState   String?
+  placeOfSupply   String?
+  isTaxRegistered Boolean   @default(false)
+  notes           String?
+  status          String    @default("active")
+  isArchived      Boolean   @default(false)
+  archivedAt      DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
 
   manufacturer  Manufacturer         @relation(fields: [manufacturerId], references: [id], onDelete: Cascade)
   productPrices ClientProductPrice[]
   priceHistory  ClientPriceHistory[]
   sales         Sale[]
+  pricingTiers  PricingTier[]
+  quotations    Quotation[]
 
   @@unique([manufacturerId, code])
   @@index([manufacturerId, isArchived, name])
@@ -322,6 +360,16 @@ model Sale {
   totalCost      Decimal
   profit         Decimal
   profitMargin   Decimal
+  taxableAmount  Decimal?
+  taxRate        Decimal  @default(0)
+  cgstAmount     Decimal  @default(0)
+  sgstAmount     Decimal  @default(0)
+  utgstAmount    Decimal  @default(0)
+  igstAmount     Decimal  @default(0)
+  totalTaxAmount Decimal  @default(0)
+  grandTotal     Decimal?
+  quotationId    Int?
+  appliedTierId  Int?
   notes          String?
   userId         Int?
   createdAt      DateTime @default(now())
@@ -380,4 +428,401 @@ model SystemSetting {
   updatedAt   DateTime @updatedAt
 
   @@map("system_settings")
+}
+
+model Supplier {
+  id             Int       @id @default(autoincrement())
+  manufacturerId Int
+  name           String
+  code           String
+  companyName    String?
+  contactPerson  String?
+  phone          String?
+  email          String?
+  address        String?
+  city           String?
+  state          String?
+  country        String?   @default("India")
+  postalCode     String?
+  gstin          String?
+  paymentTerms   String?
+  leadTimeDays   Int?      @default(0)
+  notes          String?
+  status         String    @default("active")
+  isArchived     Boolean   @default(false)
+  archivedAt     DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  manufacturer          Manufacturer           @relation(fields: [manufacturerId], references: [id], onDelete: Cascade)
+  supplierMaterials     SupplierMaterial[]
+  priceHistory          SupplierPriceHistory[]
+  inventoryTransactions InventoryTransaction[]
+
+  @@unique([manufacturerId, code])
+  @@index([manufacturerId, isArchived, name])
+  @@map("suppliers")
+}
+
+model SupplierMaterial {
+  id                   Int       @id @default(autoincrement())
+  manufacturerId       Int
+  supplierId           Int
+  rawMaterialId        Int
+  supplierMaterialCode String?
+  unit                 String
+  quotedPrice          Decimal
+  currency             String    @default("INR")
+  moq                  Decimal   @default(1)
+  orderIncrement       Decimal   @default(1)
+  leadTimeDays         Int       @default(0)
+  transportCost        Decimal   @default(0)
+  discountPct          Decimal   @default(0)
+  nonRecoverableTaxPct Decimal   @default(0)
+  additionalCharges    Decimal   @default(0)
+  paymentTerms         String?
+  effectiveDate        DateTime  @default(now())
+  expiryDate           DateTime?
+  isPreferred          Boolean   @default(false)
+  isAvailable          Boolean   @default(true)
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  supplier     Supplier               @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  rawMaterial  RawMaterial            @relation(fields: [rawMaterialId], references: [id], onDelete: Cascade)
+  priceHistory SupplierPriceHistory[]
+
+  @@unique([supplierId, rawMaterialId])
+  @@index([manufacturerId, rawMaterialId])
+  @@index([manufacturerId, supplierId])
+  @@map("supplier_materials")
+}
+
+model SupplierPriceHistory {
+  id                 Int      @id @default(autoincrement())
+  manufacturerId     Int
+  supplierId         Int
+  rawMaterialId      Int
+  supplierMaterialId Int
+  previousPrice      Decimal
+  newPrice           Decimal
+  effectiveDate      DateTime @default(now())
+  changedByUserId    Int?
+  reason             String?
+  changedAt          DateTime @default(now())
+
+  supplier         Supplier         @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  supplierMaterial SupplierMaterial @relation(fields: [supplierMaterialId], references: [id], onDelete: Cascade)
+
+  @@index([manufacturerId, supplierId, changedAt])
+  @@index([manufacturerId, rawMaterialId, changedAt])
+  @@map("supplier_price_history")
+}
+
+model ImportJob {
+  id              Int       @id @default(autoincrement())
+  manufacturerId  Int
+  module          String
+  fileName        String
+  format          String
+  mode            String    @default("create_or_update")
+  status          String    @default("previewed")
+  totalRows       Int       @default(0)
+  validRows       Int       @default(0)
+  invalidRows     Int       @default(0)
+  createdCount    Int       @default(0)
+  updatedCount    Int       @default(0)
+  skippedCount    Int       @default(0)
+  failedCount     Int       @default(0)
+  payloadJson     Json
+  errorsJson      Json?
+  createdByUserId Int?
+  confirmedAt     DateTime?
+  createdAt       DateTime  @default(now())
+
+  @@index([manufacturerId, createdAt])
+  @@map("import_jobs")
+}
+
+model ProfitMarginRule {
+  id             Int      @id @default(autoincrement())
+  manufacturerId Int
+  scope          String   // manufacturer, category, product, client_product
+  category       String?
+  productId      Int?
+  clientId       Int?
+  minMarginPct   Decimal
+  isActive       Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@index([manufacturerId, scope, isActive])
+  @@map("profit_margin_rules")
+}
+
+model BusinessAlert {
+  id                  Int       @id @default(autoincrement())
+  manufacturerId      Int
+  alertType           String
+  severity            String    // critical, warning, info
+  status              String    @default("new") // new, acknowledged, resolved, dismissed
+  entityType          String
+  entityId            Int
+  title               String
+  message             String
+  previousValue       Decimal?
+  currentValue        Decimal?
+  thresholdValue      Decimal?
+  suggestedAction     String?
+  dedupeKey           String
+  acknowledgedByUserId Int?
+  acknowledgedAt      DateTime?
+  resolvedAt          DateTime?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  @@index([manufacturerId, status, severity])
+  @@index([manufacturerId, dedupeKey, status])
+  @@map("business_alerts")
+}
+
+model CostVersion {
+  id                Int      @id @default(autoincrement())
+  manufacturerId    Int
+  entityType        String   // raw_material, product
+  entityId          Int
+  versionNumber     Int
+  snapshotJson      Json
+  previousCost      Decimal?
+  newCost           Decimal
+  recommendedPrice  Decimal?
+  reason            String?
+  approvalRequestId Int?
+  createdByUserId   Int?
+  effectiveDate     DateTime @default(now())
+  createdAt         DateTime @default(now())
+
+  @@unique([manufacturerId, entityType, entityId, versionNumber])
+  @@index([manufacturerId, entityType, entityId, createdAt])
+  @@map("cost_versions")
+}
+
+model ApprovalPolicy {
+  id               Int      @id @default(autoincrement())
+  manufacturerId   Int
+  operationType    String
+  requiresApproval Boolean  @default(false)
+  minChangePct     Decimal?
+  updatedAt        DateTime @updatedAt
+
+  @@unique([manufacturerId, operationType])
+  @@map("approval_policies")
+}
+
+model PriceChangeRequest {
+  id                   Int       @id @default(autoincrement())
+  manufacturerId       Int
+  requestType          String    // material_price, bulk_material_price, product_price, client_price, cost_restoration
+  status               String    @default("pending") // draft, pending, approved, rejected, cancelled, applied, superseded
+  reason               String?
+  payloadJson          Json
+  baselineSnapshotJson Json
+  impactPreviewJson    Json
+  requestedByUserId    Int
+  reviewedByUserId     Int?
+  reviewNotes          String?
+  reviewedAt           DateTime?
+  appliedAt            DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@index([manufacturerId, status, createdAt])
+  @@map("price_change_requests")
+}
+
+model PricingTier {
+  id             Int       @id @default(autoincrement())
+  manufacturerId Int
+  productId      Int
+  clientId       Int?
+  minQuantity    Decimal
+  maxQuantity    Decimal?
+  unitPrice      Decimal?
+  discountPct    Decimal?
+  effectiveDate  DateTime?
+  expiryDate     DateTime?
+  isActive       Boolean   @default(true)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  client  Client? @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@index([manufacturerId, productId, clientId, isActive])
+  @@map("pricing_tiers")
+}
+
+model Quotation {
+  id                 Int       @id @default(autoincrement())
+  manufacturerId     Int
+  quotationNumber    String
+  revision           Int       @default(1)
+  parentQuotationId  Int?
+  clientId           Int
+  status             String    @default("draft") // draft, issued, accepted, rejected, expired, cancelled, revised
+  quotationDate      DateTime  @default(now())
+  validUntil         DateTime
+  deliveryTerms      String?
+  paymentTerms       String?
+  notes              String?
+  termsAndConditions String?
+  isTaxInclusive     Boolean   @default(false)
+  placeOfSupply      String?
+  subtotal           Decimal   @default(0)
+  discountTotal      Decimal   @default(0)
+  taxableTotal       Decimal   @default(0)
+  cgstTotal          Decimal   @default(0)
+  sgstTotal          Decimal   @default(0)
+  utgstTotal         Decimal   @default(0)
+  igstTotal          Decimal   @default(0)
+  taxTotal           Decimal   @default(0)
+  grandTotal         Decimal   @default(0)
+  internalCostTotal  Decimal   @default(0)
+  convertedSaleIds   Json?
+  issuedAt           DateTime?
+  createdByUserId    Int?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  manufacturer Manufacturer    @relation(fields: [manufacturerId], references: [id], onDelete: Cascade)
+  client       Client          @relation(fields: [clientId], references: [id])
+  items        QuotationItem[]
+
+  @@unique([manufacturerId, quotationNumber])
+  @@index([manufacturerId, status, quotationDate])
+  @@index([manufacturerId, clientId])
+  @@map("quotations")
+}
+
+model QuotationItem {
+  id               Int     @id @default(autoincrement())
+  quotationId      Int
+  productId        Int
+  productName      String
+  sku              String
+  hsnCode          String?
+  description      String?
+  unit             String  @default("unit")
+  quantity         Decimal
+  unitPrice        Decimal
+  discountPct      Decimal @default(0)
+  discountAmount   Decimal @default(0)
+  taxableAmount    Decimal
+  taxRate          Decimal @default(0)
+  cgstAmount       Decimal @default(0)
+  sgstAmount       Decimal @default(0)
+  utgstAmount      Decimal @default(0)
+  igstAmount       Decimal @default(0)
+  taxAmount        Decimal @default(0)
+  lineTotal        Decimal
+  internalUnitCost Decimal @default(0)
+  appliedTierId    Int?
+
+  quotation Quotation @relation(fields: [quotationId], references: [id], onDelete: Cascade)
+  product   Product   @relation(fields: [productId], references: [id])
+
+  @@index([quotationId])
+  @@map("quotation_items")
+}
+
+model ProductionBatch {
+  id                  Int       @id @default(autoincrement())
+  manufacturerId      Int
+  batchNumber         String
+  productId           Int
+  status              String    @default("planned") // planned, in_progress, completed, cancelled
+  plannedQty          Decimal
+  actualGoodQty       Decimal   @default(0)
+  rejectedQty         Decimal   @default(0)
+  expectedUnitCost    Decimal   @default(0)
+  expectedTotalCost   Decimal   @default(0)
+  actualMaterialCost  Decimal   @default(0)
+  actualLabourCost    Decimal   @default(0)
+  actualMachineryCost Decimal   @default(0)
+  actualElectricityCost Decimal @default(0)
+  actualPackagingCost Decimal   @default(0)
+  actualOverheadCost  Decimal   @default(0)
+  actualTotalCost     Decimal   @default(0)
+  actualUnitCost      Decimal   @default(0)
+  costVariance        Decimal   @default(0)
+  yieldPct            Decimal   @default(0)
+  startDate           DateTime  @default(now())
+  completionDate      DateTime?
+  notes               String?
+  createdByUserId     Int?
+  completedByUserId   Int?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  manufacturer Manufacturer               @relation(fields: [manufacturerId], references: [id], onDelete: Cascade)
+  product      Product                    @relation(fields: [productId], references: [id])
+  consumptions BatchMaterialConsumption[]
+
+  @@unique([manufacturerId, batchNumber])
+  @@index([manufacturerId, status, startDate])
+  @@map("production_batches")
+}
+
+model BatchMaterialConsumption {
+  id             Int      @id @default(autoincrement())
+  manufacturerId Int
+  batchId        Int
+  rawMaterialId  Int
+  plannedQty     Decimal  @default(0)
+  issuedQty      Decimal  @default(0)
+  returnedQty    Decimal  @default(0)
+  netQty         Decimal  @default(0)
+  unit           String
+  issueUnitCost  Decimal  @default(0)
+  totalCost      Decimal  @default(0)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  batch       ProductionBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  rawMaterial RawMaterial     @relation(fields: [rawMaterialId], references: [id])
+
+  @@unique([batchId, rawMaterialId])
+  @@index([manufacturerId, rawMaterialId])
+  @@map("batch_material_consumptions")
+}
+
+model InventoryTransaction {
+  id                Int      @id @default(autoincrement())
+  manufacturerId    Int
+  rawMaterialId     Int
+  movementType      String   // opening_balance, purchase_receipt, production_issue, production_return, stock_adjustment, wastage, supplier_return, reversal
+  direction         String   // IN, OUT
+  quantity          Decimal
+  unit              String
+  unitCost          Decimal
+  totalValue        Decimal
+  balanceAfterQty   Decimal
+  balanceAfterValue Decimal
+  avgCostAfter      Decimal
+  supplierId        Int?
+  batchId           Int?
+  referenceNumber   String?
+  idempotencyKey    String?
+  notes             String?
+  effectiveDate     DateTime @default(now())
+  recordedByUserId  Int?
+  createdAt         DateTime @default(now())
+
+  rawMaterial RawMaterial @relation(fields: [rawMaterialId], references: [id])
+  supplier    Supplier?   @relation(fields: [supplierId], references: [id])
+
+  @@unique([manufacturerId, idempotencyKey])
+  @@index([manufacturerId, rawMaterialId, effectiveDate])
+  @@index([manufacturerId, createdAt])
+  @@map("inventory_transactions")
 }

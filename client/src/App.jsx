@@ -22,6 +22,11 @@ const Sales = lazy(() => import('./pages/Sales'));
 const WhatIfSimulator = lazy(() => import('./pages/WhatIfSimulator'));
 const Reports = lazy(() => import('./pages/Reports'));
 const Settings = lazy(() => import('./pages/Settings'));
+const Suppliers = lazy(() => import('./pages/Suppliers'));
+const CommercialControl = lazy(() => import('./pages/CommercialControl'));
+const Quotations = lazy(() => import('./pages/Quotations'));
+const Operations = lazy(() => import('./pages/Operations'));
+const BreakEven = lazy(() => import('./pages/BreakEven'));
 
 const PageFallback = () => (
   <div className="flex items-center justify-center min-h-[240px]">
@@ -88,6 +93,13 @@ function App() {
 
             {/* Settings */}
             <Route path="settings" element={<Settings />} />
+
+            {/* Phase 3 Commercial Routes */}
+            <Route path="suppliers" element={<Suppliers />} />
+            <Route path="commercial-control" element={<CommercialControl />} />
+            <Route path="quotations" element={<Quotations />} />
+            <Route path="operations" element={<Operations />} />
+            <Route path="break-even" element={<BreakEven />} />
 
             {/* Fallback */}
             <Route path="*" element={<Navigate to="/" replace />} />

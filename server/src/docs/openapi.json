@@ -235,6 +235,91 @@
     },
     "/settings/audit-logs": {
       "get": { "summary": "List tenant audit logs (manufacturer_admin, super_admin)", "responses": { "200": { "description": "Audit logs" } } }
+    },
+    "/suppliers": {
+      "get": { "summary": "List suppliers (paginated)", "responses": { "200": { "description": "Suppliers" } } },
+      "post": { "summary": "Create supplier", "responses": { "201": { "description": "Created" } } }
+    },
+    "/suppliers/compare": {
+      "get": { "summary": "Compare suppliers for raw material & quantity using MOQ, transport, discounts, and unit conversion", "responses": { "200": { "description": "Comparison" } } }
+    },
+    "/suppliers/propose-price": {
+      "post": { "summary": "Propose or apply supplier effective cost to raw material (respects ApprovalPolicy)", "responses": { "200": { "description": "Applied or queued for approval" } } }
+    },
+    "/bulk-pricing/preview": {
+      "post": { "summary": "Read-only impact preview for multiple raw material price updates", "responses": { "200": { "description": "Impact preview" } } }
+    },
+    "/bulk-pricing/apply": {
+      "post": { "summary": "Atomically apply multiple raw material price updates (or create PriceChangeRequest when approval enabled)", "responses": { "200": { "description": "Applied" } } }
+    },
+    "/approvals/policies": {
+      "get": { "summary": "Get manufacturer approval policies", "responses": { "200": { "description": "Policies" } } },
+      "put": { "summary": "Configure approval policies (manufacturer_admin)", "responses": { "200": { "description": "Updated" } } }
+    },
+    "/approvals/requests": {
+      "get": { "summary": "List price change requests", "responses": { "200": { "description": "Requests" } } },
+      "post": { "summary": "Submit price change request", "responses": { "201": { "description": "Created" } } }
+    },
+    "/approvals/requests/{id}/approve": {
+      "post": { "summary": "Approve & atomically apply price change request (with stale-baseline protection)", "responses": { "200": { "description": "Approved & applied" } } }
+    },
+    "/alerts": {
+      "get": { "summary": "List margin & low-stock alerts", "responses": { "200": { "description": "Alerts" } } }
+    },
+    "/cost-versions": {
+      "get": { "summary": "List immutable cost versions", "responses": { "200": { "description": "Versions" } } }
+    },
+    "/cost-versions/{id}/restore": {
+      "post": { "summary": "Restore historical raw material cost as a new corrective version", "responses": { "200": { "description": "Restored" } } }
+    },
+    "/import-export/template": {
+      "get": { "summary": "Download CSV/XLSX import template", "responses": { "200": { "description": "Template file" } } }
+    },
+    "/import-export/preview": {
+      "post": { "summary": "Upload and validate CSV/XLSX import without mutating DB", "responses": { "200": { "description": "Preview summary" } } }
+    },
+    "/import-export/confirm/{id}": {
+      "post": { "summary": "Confirm and apply validated import job", "responses": { "200": { "description": "Import applied" } } }
+    },
+    "/import-export/export": {
+      "get": { "summary": "Export full filtered dataset as CSV/XLSX with formula-injection protection", "responses": { "200": { "description": "Export file" } } }
+    },
+    "/pricing-tiers": {
+      "get": { "summary": "List quantity-based pricing tiers", "responses": { "200": { "description": "Tiers" } } },
+      "post": { "summary": "Create non-overlapping pricing tier", "responses": { "201": { "description": "Created" } } }
+    },
+    "/tax-config": {
+      "get": { "summary": "Get manufacturer GST configuration", "responses": { "200": { "description": "Tax config" } } },
+      "put": { "summary": "Update manufacturer GST configuration", "responses": { "200": { "description": "Updated" } } }
+    },
+    "/quotations": {
+      "get": { "summary": "List commercial quotations", "responses": { "200": { "description": "Quotations" } } },
+      "post": { "summary": "Create multi-product quotation with pricing tier & GST resolution", "responses": { "201": { "description": "Created" } } }
+    },
+    "/quotations/{id}/pdf": {
+      "get": { "summary": "Download A4 customer-facing PDF quotation (excludes internal costs)", "responses": { "200": { "description": "PDF document" } } }
+    },
+    "/quotations/{id}/convert-to-sale": {
+      "post": { "summary": "Convert accepted quotation into sales (duplicate conversion prevented)", "responses": { "201": { "description": "Sales created" } } }
+    },
+    "/inventory/stock": {
+      "get": { "summary": "List current stock & moving weighted average valuation", "responses": { "200": { "description": "Stock balances" } } }
+    },
+    "/inventory/receipts": {
+      "post": { "summary": "Record supplier purchase receipt", "responses": { "201": { "description": "Receipt recorded" } } }
+    },
+    "/production-batches": {
+      "get": { "summary": "List production batches", "responses": { "200": { "description": "Batches" } } },
+      "post": { "summary": "Create production batch with BOM planned quantities", "responses": { "201": { "description": "Created" } } }
+    },
+    "/production-batches/{id}/complete": {
+      "post": { "summary": "Complete production batch and compute yield & cost variance", "responses": { "200": { "description": "Completed" } } }
+    },
+    "/break-even/analyze": {
+      "post": { "summary": "Compute contribution margin, break-even quantity, and target profit units", "responses": { "200": { "description": "Break-even analysis" } } }
+    },
+    "/dashboard/commercial": {
+      "get": { "summary": "Commercial procurement, risk, quotation, production & inventory KPIs", "responses": { "200": { "description": "Commercial metrics" } } }
     }
   }
 }

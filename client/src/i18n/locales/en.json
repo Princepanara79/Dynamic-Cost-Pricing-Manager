@@ -288,5 +288,24 @@
     "prev": "Prev",
     "next": "Next",
     "page": "Page"
+  },
+  "suppliers": {
+    "title": "Supplier Management & Procurement",
+    "subtitle": "Manage suppliers, material quotes, MOQ rules, and compare effective procurement costs",
+    "add": "Add Supplier",
+    "compareTitle": "Supplier Price Comparison & Effective Cost Calculator",
+    "compareBtn": "Compare Suppliers"
+  },
+  "commercialControl": {
+    "title": "Financial Control, Bulk Updates & Import/Export"
+  },
+  "quotations": {
+    "title": "Commercial Quotations & GST"
+  },
+  "operations": {
+    "title": "Inventory & Production Batch Costing"
+  },
+  "breakEven": {
+    "title": "Break-Even & Commercial Intelligence"
   }
 }

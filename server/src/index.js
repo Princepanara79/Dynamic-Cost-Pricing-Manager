@@ -12,6 +12,11 @@ const dashboardRoutes = require('./routes/dashboard');
 const whatIfRoutes = require('./routes/whatIf');
 const reportsRoutes = require('./routes/reports');
 const settingsRoutes = require('./routes/settings');
+const supplierRoutes = require('./routes/suppliers');
+const commercialControlRoutes = require('./routes/commercialControl');
+const quotationRoutes = require('./routes/quotations');
+const operationsRoutes = require('./routes/operations');
+const intelligenceRoutes = require('./routes/intelligence');
 const errorHandler = require('./middleware/errorHandler');
 const { requestTracker } = require('./utils/logger');
 const openApiSpec = require('./docs/openapi.json');
@@ -92,6 +97,11 @@ app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/what-if', whatIfRoutes);
 app.use('/api/reports', reportsRoutes);
 app.use('/api/settings', settingsRoutes);
+app.use('/api/suppliers', supplierRoutes);
+app.use('/api', commercialControlRoutes);
+app.use('/api', quotationRoutes);
+app.use('/api', operationsRoutes);
+app.use('/api', intelligenceRoutes);
 
 // Global Error Handler
 app.use(errorHandler);

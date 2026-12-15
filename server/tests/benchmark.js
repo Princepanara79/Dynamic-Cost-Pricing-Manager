@@ -230,6 +230,21 @@ async function seedSyntheticCatalog(productCount) {
 
 async function cleanupCatalog(manufacturerId) {
   await prisma.auditLog.deleteMany({ where: { manufacturerId } });
+  await prisma.inventoryTransaction.deleteMany({ where: { manufacturerId } });
+  await prisma.batchMaterialConsumption.deleteMany({ where: { manufacturerId } });
+  await prisma.productionBatch.deleteMany({ where: { manufacturerId } });
+  await prisma.quotationItem.deleteMany({ where: { quotation: { manufacturerId } } });
+  await prisma.quotation.deleteMany({ where: { manufacturerId } });
+  await prisma.pricingTier.deleteMany({ where: { manufacturerId } });
+  await prisma.priceChangeRequest.deleteMany({ where: { manufacturerId } });
+  await prisma.approvalPolicy.deleteMany({ where: { manufacturerId } });
+  await prisma.costVersion.deleteMany({ where: { manufacturerId } });
+  await prisma.businessAlert.deleteMany({ where: { manufacturerId } });
+  await prisma.profitMarginRule.deleteMany({ where: { manufacturerId } });
+  await prisma.importJob.deleteMany({ where: { manufacturerId } });
+  await prisma.supplierPriceHistory.deleteMany({ where: { manufacturerId } });
+  await prisma.supplierMaterial.deleteMany({ where: { manufacturerId } });
+  await prisma.supplier.deleteMany({ where: { manufacturerId } });
   await prisma.sale.deleteMany({ where: { manufacturerId } });
   await prisma.costChangeHistory.deleteMany({ where: { manufacturerId } });
   await prisma.clientPriceHistory.deleteMany({ where: { manufacturerId } });
@@ -321,6 +336,90 @@ async function runSuite(productCount, runExplain = false) {
 
   if (runExplain) {
     await runExplainPlans(ctx);
+  }
+
+  if (productCount === 1000) {
+    // Phase 3 Commercial Operation Benchmarks on 1,000-product catalog
+    const suppliers = await prisma.supplier.createManyAndReturn({
+      data: Array.from({ length: 5 }, (_, i) => ({
+        manufacturerId: ctx.manufacturerId,
+        name: `Bench Supplier ${i}`,
+        code: `BSUP-${ctx.manufacturerId}-${i}`
+      }))
+    });
+    for (let i = 0; i < suppliers.length; i++) {
+      await prisma.supplierMaterial.create({
+        data: {
+          manufacturerId: ctx.manufacturerId,
+          supplierId: suppliers[i].id,
+          rawMaterialId: ctx.triggerRmId,
+          quotedPrice: 100 + i * 5,
+          unit: 'kg',
+          moq: 50,
+          transportCost: 400 + i * 100
+        }
+      });
+    }
+    const rmList = await prisma.rawMaterial.findMany({ where: { manufacturerId: ctx.manufacturerId }, take: 2 });
+    const prodSample = await prisma.product.findMany({ where: { manufacturerId: ctx.manufacturerId }, take: 5 });
+
+    results.push(await measureEndpoint('P3: GET /api/suppliers/compare', () =>
+      request(app).get(`/api/suppliers/compare?rawMaterialId=${ctx.triggerRmId}&quantity=100`).set(auth), 5));
+
+    const csv100 = ['name,code,category,unit,currentPrice', ...Array.from({ length: 100 }, (_, i) => `BenchImp${i},BI-${i},Metal,kg,120`)].join('\n');
+    results.push(await measureEndpoint('P3: POST /api/import-export/preview (100 rows)', () =>
+      request(app).post('/api/import-export/preview').set(auth).field('module', 'raw_materials').attach('file', Buffer.from(csv100, 'utf8'), 'bench.csv'), 5));
+
+    results.push(await measureEndpoint('P3: POST /api/bulk-pricing/apply (2 materials)', () =>
+      request(app).post('/api/bulk-pricing/apply').set(auth).send({
+        updates: rmList.map((r, idx) => ({ rawMaterialId: r.id, newPrice: 115 + idx * 10 })),
+        reason: 'Phase 3 Benchmark Bulk Update'
+      }), 3));
+
+    results.push(await measureEndpoint('P3: POST /api/quotations (5 items)', () =>
+      request(app).post('/api/quotations').set(auth).send({
+        clientId: ctx.sampleClientId,
+        placeOfSupply: 'Gujarat',
+        items: prodSample.map((p) => ({ productId: p.id, quantity: 10, discountPct: 5 }))
+      }), 5));
+
+    results.push(await measureEndpoint('P3: POST /api/inventory/receipts', () =>
+      request(app).post('/api/inventory/receipts').set(auth).send({
+        rawMaterialId: ctx.triggerRmId,
+        supplierId: suppliers[0].id,
+        quantity: 200,
+        actualUnitPrice: 110
+      }), 5));
+
+    const batchTimes = [];
+    const batchSql = [];
+    for (let i = 0; i < 3; i++) {
+      const bRes = await request(app).post('/api/production-batches').set(auth).send({
+        productId: ctx.sampleProdId,
+        plannedQty: 10
+      });
+      resetCounters();
+      const t0 = performance.now();
+      const cRes = await request(app).post(`/api/production-batches/${bRes.body.id}/complete`).set(auth).send({
+        actualGoodQty: 10,
+        rejectedQty: 0,
+        actualLabourCost: 50
+      });
+      const t1 = performance.now();
+      if (cRes.status !== 200) throw new Error(`Batch complete failed: ${cRes.status}`);
+      batchTimes.push(t1 - t0);
+      batchSql.push(sqlStatementCount);
+    }
+    results.push({
+      name: 'P3: POST /api/production-batches/:id/complete',
+      records: 1,
+      medianMs: Number(percentile(batchTimes, 50).toFixed(2)),
+      p95Ms: Number(percentile(batchTimes, 95).toFixed(2)),
+      sqlStmts: batchSql[0],
+      txCtrl: 0,
+      ormReqs: 0,
+      payloadBytes: 0
+    });
   }
 
   await cleanupCatalog(ctx.manufacturerId);

@@ -128,9 +128,17 @@ const Sidebar = ({ onClose }) => {
 
           <NavGroup id="sales" icon={FiDollarSign} label={t('navigation.salesOperations', 'Sales Operations')}>
             <SubNavItem to="/sales" label={t('navigation.salesLedger', 'Sales Ledger')} exact />
+            <SubNavItem to="/quotations" label={t('navigation.quotations', 'Quotations & GST')} />
+          </NavGroup>
+
+          <NavGroup id="procurement" icon={FiActivity} label={t('navigation.procurementAndOps', 'Procurement & Ops')}>
+            <SubNavItem to="/suppliers" label={t('navigation.suppliers', 'Suppliers & Comparison')} />
+            <SubNavItem to="/operations" label={t('navigation.inventoryAndBatches', 'Inventory & Batches')} />
+            <SubNavItem to="/commercial-control" label={t('navigation.commercialControl', 'Approvals, Alerts & Import')} />
           </NavGroup>
 
           <NavGroup id="reports" icon={FiPieChart} label={t('navigation.reportsAndAnalytics', 'Reports & Analytics')}>
+            <SubNavItem to="/break-even" label={t('navigation.breakEven', 'Break-Even Analysis')} />
             <SubNavItem to="/reports/product-cost" label={t('navigation.productCostReport', 'Product Cost Report')} />
             <SubNavItem to="/reports/material-impact" label={t('navigation.materialImpactReport', 'Material Impact Report')} />
             <SubNavItem to="/reports/client-profit" label={t('navigation.clientProfitReport', 'Client Profit Report')} />

@@ -269,6 +269,15 @@ const previewPriceImpact = async (req, res, next) => {
       return res.status(404).json({ error: 'Raw material not found or access denied' });
     }
 
+    const policy = await prisma.approvalPolicy.findUnique({
+      where: { manufacturerId_operationType: { manufacturerId, operationType: 'material_price' } }
+    });
+    if (policy?.requiresApproval) {
+      return res.status(409).json({
+        error: 'Approval required: please submit a price change request for material_price'
+      });
+    }
+
     const impact = await CostCalculationService.calculatePriceImpactPreview(id, parsedNewPrice, manufacturerId);
     res.json(impact);
   } catch (error) {
@@ -288,6 +297,15 @@ const updatePrice = async (req, res, next) => {
     const existing = await prisma.rawMaterial.findFirst({ where: { id, manufacturerId } });
     if (!existing) {
       return res.status(404).json({ error: 'Raw material not found or access denied' });
+    }
+
+    const policy = await prisma.approvalPolicy.findUnique({
+      where: { manufacturerId_operationType: { manufacturerId, operationType: 'material_price' } }
+    });
+    if (policy?.requiresApproval) {
+      return res.status(409).json({
+        error: 'Approval required: please submit a price change request for material_price'
+      });
     }
 
     const result = await CostCalculationService.propagateRawMaterialPrice(
