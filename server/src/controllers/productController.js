@@ -322,6 +322,7 @@ const createProduct = async (req, res, next) => {
       weight,
       size,
       components = [],
+      directMaterials = [],
       labourCost = 0,
       machineCost = 0,
       manufacturingOverhead = 0,
@@ -363,8 +364,21 @@ const createProduct = async (req, res, next) => {
     
     const compMap = new Map(compList.map(c => [c.id, c]));
 
+    let rmMap = new Map();
+    if (directMaterials && directMaterials.length > 0) {
+      const rmIds = [...new Set(directMaterials.map(d => Number(d.rawMaterialId)))];
+      const rmList = await prisma.rawMaterial.findMany({
+        where: { id: { in: rmIds }, manufacturerId }
+      });
+      if (rmList.length !== rmIds.length) {
+        return res.status(403).json({ error: 'One or more raw materials do not exist or belong to another manufacturer.' });
+      }
+      rmMap = new Map(rmList.map(r => [r.id, r]));
+    }
+
     const {
       calculatedComponents,
+      calculatedDirectMaterials,
       mfgResult,
       pricing,
       validProfitPct,
@@ -372,6 +386,8 @@ const createProduct = async (req, res, next) => {
     } = CostCalculationService.buildProductCostingData({
       components,
       compMap,
+      directMaterials,
+      rmMap,
       packagingConfigs,
       manualPackagingCost,
       labourCost,
@@ -412,7 +428,12 @@ const createProduct = async (req, res, next) => {
           lastRecalculatedAt: new Date(),
           components: {
             create: calculatedComponents
-          }
+          },
+          ...(calculatedDirectMaterials.length > 0 ? {
+            directMaterials: {
+              create: calculatedDirectMaterials
+            }
+          } : {})
         }
       });
 
@@ -459,6 +480,7 @@ const updateProduct = async (req, res, next) => {
       weight,
       size,
       components = [],
+      directMaterials = [],
       labourCost = 0,
       machineCost = 0,
       manufacturingOverhead = 0,

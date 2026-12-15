@@ -5,15 +5,14 @@ A full-stack, enterprise-grade manufacturing costing and pricing management syst
 ## Features
 
 - **Raw Material Management**: Track current and historical prices of raw materials.
-- **Component & Product BOM (Bill of Materials)**: Create dynamic hierarchies where products are built from components, and components from raw materials.
-- **Automatic Price Propagation**: When a raw material's price changes, all affected components and products are instantly recalculated.
-- **Cost Transparency**: Highly detailed breakdown of manufacturing costs including material cost, labour, machine, overhead, packaging, and wastage.
-- **Dynamic Pricing Engine**: Flexible pricing using Markup or Profit Margin strategies.
-- **Packaging Hierarchy**: Multi-level packaging calculations (e.g., Cartons -> Inner Boxes -> Product).
-- **Client Management & Pricing**: Manage custom selling prices for different clients and track profitability per client.
-- **Historical Accuracy**: Sales records and price histories are locked to the cost present at the time of the transaction.
-- **What-If Simulator**: A powerful engine to simulate changes in material prices, labour, or wastage to preview the impact on profit margins before saving to the database.
-- **Comprehensive Dashboard**: Real-time KPI cards, price impact analysis, charts, and reports.
+- **Recursive Multi-Level BOM**: Support arbitrary DAG assemblies (`Raw Material -> Subcomponent -> Assembly -> Product`) with cycle detection, topological recalculation, flattened material rollups, and where-used tracking.
+- **Automatic Price Propagation**: Atomic, tenant-advisory-locked recalculation across all affected assemblies, products, and client margins whenever raw material prices change.
+- **Cost Transparency & Hierarchical Packaging**: Decimal-accurate breakdown of material, labour, machine, overhead, multi-level packaging, and wastage costs.
+- **Intelligent Pricing & Commercial Control**: Markup, target-margin, quantity-tier, and client-specific pricing, plus explainable minimum/target/pass-through recommendations, margin alerts, cost versioning/rollback, and multi-step price approval workflows.
+- **Procurement, Inventory & Production**: Multi-supplier quotes, MOQ-normalized effective cost comparison, moving weighted-average inventory valuation, and planned-vs-actual production batch costing.
+- **Quotations, GST & Portable PDFs**: Configurable intra-state/inter-state GST (`CGST+SGST`/`UTGST`/`IGST`), immutable issued snapshots, quotation-to-sale conversion, and portable English + Gujarati (`NotoSansGujarati.ttf`) A4 PDF generation.
+- **Forecasting, BI & ERP Integration**: Chronologically backtested material/demand/profitability forecasts, explainable BI insights, and neutral JSON/CSV ERP exchange with HMAC-signed webhooks and SSRF protection.
+- **Operations & Observability**: Dockerfiles, Nginx reverse proxy, `docker-compose.yml`, `/api/health/live`, `/api/health/ready`, Prometheus `/api/metrics`, and `pg_dump`/`pg_restore` backup scripts.
 
 ## Tech Stack
 
@@ -52,10 +51,16 @@ npm install
 Set up your database using Prisma:
 ```bash
 # Apply database migrations
-npx prisma db push
+npx prisma migrate deploy
 
-# (Optional) Seed the database with sample manufacturing data
-npx prisma db seed
+# Run automated tests (uses dedicated test DB)
+npm test
+```
+
+### 2. Docker & Production Deployment
+See `.env.example`, `docker-compose.yml`, `server/Dockerfile`, `client/Dockerfile`, `client/nginx.conf`, and `scripts/backup-restore.ps1`.
+Operational endpoints: `/api/health/live`, `/api/health/ready`, `/api/metrics` (Prometheus text format).
+OpenAPI specification: [server/src/docs/openapi.json](file:///d:/Pankaj%20Uncle%20Project/server/src/docs/openapi.json).
 ```
 
 Start the backend development server:

@@ -9,12 +9,71 @@ const { ValidationError, parseDecimalInput } = require('../utils/validation');
 const { UNIT_GROUPS, normalizeUnit, convertQuantity } = require('../utils/unitConversion');
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
+const MAX_UNCOMPRESSED_ZIP_BYTES = 20 * 1024 * 1024;
+const MAX_ZIP_ENTRIES = 100;
+const MAX_COMPRESSION_RATIO = 100;
 const MAX_IMPORT_ROWS = 2000;
 const MAX_IMPORT_COLS = 50;
 const MAX_WORKSHEETS = 5;
 const MAX_CELL_LENGTH = 1000;
 const MAX_TOTAL_CHARS = 5_000_000;
 const FORMULA_PREFIX_RE = /^[=+\-@\t\r]/;
+
+/**
+ * Inspect ZIP Central Directory (PK\x05\x06 + PK\x01\x02) BEFORE any decompression
+ * to block ZIP bombs, excessive entry counts, and path-traversal entries.
+ */
+function inspectZipCentralDirectory(buffer) {
+  let eocdOffset = -1;
+  const minOffset = Math.max(0, buffer.length - 65557);
+  for (let i = buffer.length - 22; i >= minOffset; i--) {
+    if (buffer[i] === 0x50 && buffer[i + 1] === 0x4b && buffer[i + 2] === 0x05 && buffer[i + 3] === 0x06) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset === -1) {
+    throw new ValidationError('Malformed XLSX file: missing ZIP end-of-central-directory');
+  }
+  const totalEntries = buffer.readUInt16LE(eocdOffset + 10);
+  const cdSize = buffer.readUInt32LE(eocdOffset + 12);
+  const cdOffset = buffer.readUInt32LE(eocdOffset + 16);
+  if (totalEntries === 0 || totalEntries > MAX_ZIP_ENTRIES) {
+    throw new ValidationError(`XLSX archive entry count (${totalEntries}) outside safe bounds (1-${MAX_ZIP_ENTRIES})`);
+  }
+  if (cdOffset + cdSize > buffer.length) {
+    throw new ValidationError('Malformed XLSX file: invalid central directory bounds');
+  }
+
+  let ptr = cdOffset;
+  let totalUncompressed = 0;
+  for (let idx = 0; idx < totalEntries; idx++) {
+    if (ptr + 46 > buffer.length || buffer.readUInt32LE(ptr) !== 0x02014b50) {
+      throw new ValidationError('Malformed XLSX file: corrupt central directory entry');
+    }
+    const compSize = buffer.readUInt32LE(ptr + 20);
+    const uncompSize = buffer.readUInt32LE(ptr + 24);
+    const nameLen = buffer.readUInt16LE(ptr + 28);
+    const extraLen = buffer.readUInt16LE(ptr + 30);
+    const commentLen = buffer.readUInt16LE(ptr + 32);
+    const localHeaderOffset = buffer.readUInt32LE(ptr + 42);
+    if (localHeaderOffset + 30 > buffer.length || buffer.readUInt32LE(localHeaderOffset) !== 0x04034b50) {
+      throw new ValidationError('Malformed XLSX file: inconsistent central directory and local file header');
+    }
+    const entryName = buffer.slice(ptr + 46, ptr + 46 + nameLen).toString('utf8');
+    if (entryName.includes('..') || entryName.startsWith('/') || entryName.startsWith('\\')) {
+      throw new ValidationError('Unsafe archive entry path detected');
+    }
+    if (uncompSize > 10240 && (compSize === 0 || uncompSize / compSize > MAX_COMPRESSION_RATIO)) {
+      throw new ValidationError('Suspicious ZIP compression ratio detected');
+    }
+    totalUncompressed += uncompSize;
+    if (totalUncompressed > MAX_UNCOMPRESSED_ZIP_BYTES) {
+      throw new ValidationError('Expanded XLSX archive exceeds 20 MB safety limit');
+    }
+    ptr += 46 + nameLen + extraLen + commentLen;
+  }
+}
 
 const MODULE_TEMPLATES = {
   raw_materials: {
@@ -181,10 +240,11 @@ class ImportExportService {
     let rows = [];
 
     if (ext === 'xlsx') {
-      // Verify ZIP magic bytes (PK\x03\x04)
+      // Verify ZIP magic bytes (PK\x03\x04) and inspect Central Directory BEFORE decompressing
       if (buffer.length < 4 || buffer[0] !== 0x50 || buffer[1] !== 0x4b || buffer[2] !== 0x03 || buffer[3] !== 0x04) {
         throw new ValidationError('Malformed XLSX file: invalid archive signature');
       }
+      inspectZipCentralDirectory(buffer);
       let allSheets;
       try {
         allSheets = await readXlsxFile(buffer);

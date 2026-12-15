@@ -17,6 +17,8 @@ const commercialControlRoutes = require('./routes/commercialControl');
 const quotationRoutes = require('./routes/quotations');
 const operationsRoutes = require('./routes/operations');
 const intelligenceRoutes = require('./routes/intelligence');
+const integrationRoutes = require('./routes/integrations');
+const prisma = require('./lib/prisma');
 const errorHandler = require('./middleware/errorHandler');
 const { requestTracker } = require('./utils/logger');
 const openApiSpec = require('./docs/openapi.json');
@@ -28,6 +30,18 @@ const app = express();
 
 if (!process.env.JWT_SECRET) {
   throw new Error('FATAL: JWT_SECRET environment variable must be configured.');
+}
+if (!process.env.DATABASE_URL) {
+  throw new Error('FATAL: DATABASE_URL environment variable must be configured.');
+}
+
+const trustProxyEnv = process.env.TRUST_PROXY;
+if (trustProxyEnv === 'true') {
+  app.set('trust proxy', 1);
+} else if (trustProxyEnv && !Number.isNaN(Number(trustProxyEnv)) && Number(trustProxyEnv) > 0) {
+  app.set('trust proxy', Number(trustProxyEnv));
+} else {
+  app.set('trust proxy', false);
 }
 
 app.use(helmet());
@@ -72,12 +86,60 @@ app.use('/api/auth', authLimiter, authRoutes);
 app.use('/api', apiLimiter);
 
 // Health Check
+let totalHttpRequests = 0;
+let totalHttpErrors = 0;
+app.use((req, res, next) => {
+  totalHttpRequests++;
+  res.on('finish', () => {
+    if (res.statusCode >= 500) totalHttpErrors++;
+  });
+  next();
+});
+
 app.get('/api/health', (req, res) => {
   res.json({
     status: 'ok',
     service: 'Dynamic Manufacturing Cost & Pricing Manager API',
     timestamp: new Date().toISOString()
   });
+});
+
+app.get('/api/health/live', (req, res) => {
+  res.json({ status: 'alive', uptimeSeconds: Math.round(process.uptime()) });
+});
+
+app.get('/api/health/ready', async (req, res) => {
+  try {
+    await prisma.$queryRaw`SELECT 1`;
+    res.json({ status: 'ready', database: 'connected' });
+  } catch {
+    res.status(503).json({ status: 'not_ready', database: 'disconnected' });
+  }
+});
+
+app.get('/api/metrics', (req, res) => {
+  if (process.env.NODE_ENV === 'production') {
+    const expected = process.env.METRICS_TOKEN;
+    const authHdr = req.headers.authorization || '';
+    if (!expected || authHdr !== `Bearer ${expected}`) {
+      return res.status(403).json({ error: 'Metrics endpoint restricted in production' });
+    }
+  }
+  const mem = process.memoryUsage();
+  res.type('text/plain; version=0.0.4').send([
+    '# HELP http_requests_total Total HTTP requests handled',
+    '# TYPE http_requests_total counter',
+    `http_requests_total ${totalHttpRequests}`,
+    '# HELP http_request_errors_total Total HTTP 5xx responses',
+    '# TYPE http_request_errors_total counter',
+    `http_request_errors_total ${totalHttpErrors}`,
+    '# HELP process_resident_memory_bytes Resident set size in bytes',
+    '# TYPE process_resident_memory_bytes gauge',
+    `process_resident_memory_bytes ${mem.rss}`,
+    '# HELP process_uptime_seconds Node.js process uptime in seconds',
+    '# TYPE process_uptime_seconds gauge',
+    `process_uptime_seconds ${Math.round(process.uptime())}`
+  ].join('\n'));
 });
 
 if (process.env.NODE_ENV !== 'production') {
@@ -102,15 +164,27 @@ app.use('/api', commercialControlRoutes);
 app.use('/api', quotationRoutes);
 app.use('/api', operationsRoutes);
 app.use('/api', intelligenceRoutes);
+app.use('/api/integrations', integrationRoutes);
 
 // Global Error Handler
 app.use(errorHandler);
 
 const PORT = process.env.PORT || 5000;
 if (require.main === module) {
-  app.listen(PORT, () => {
+  const server = app.listen(PORT, () => {
     console.log(`Dynamic Costing Server running on port ${PORT} in ${process.env.NODE_ENV} mode`);
   });
+
+  const gracefulShutdown = async (signal) => {
+    console.log(`Received ${signal}; shutting down gracefully...`);
+    server.close(async () => {
+      await prisma.$disconnect();
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(1), 10000).unref();
+  };
+  process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+  process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 }
 
 module.exports = app;

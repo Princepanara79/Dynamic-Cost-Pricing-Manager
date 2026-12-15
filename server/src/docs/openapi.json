@@ -320,6 +320,43 @@
     },
     "/dashboard/commercial": {
       "get": { "summary": "Commercial procurement, risk, quotation, production & inventory KPIs", "responses": { "200": { "description": "Commercial metrics" } } }
+    },
+    "/components/{id}/bom-tree": {
+      "get": { "summary": "Get recursive multi-level BOM tree, flattened raw material rollup & where-used dependencies", "responses": { "200": { "description": "BOM tree" } } }
+    },
+    "/intelligence/pricing-recommendations/{productId}": {
+      "get": { "summary": "Explainable minimum/target margin pricing recommendations & pass-through scenarios", "responses": { "200": { "description": "Recommendations" } } }
+    },
+    "/intelligence/forecast/material/{rawMaterialId}": {
+      "get": { "summary": "Backtested statistical raw material cost forecast (7/30/90/180 days)", "responses": { "200": { "description": "Material forecast" } } }
+    },
+    "/intelligence/forecast/demand/{productId}": {
+      "get": { "summary": "Backtested product demand forecast & indicative material shortage estimates", "responses": { "200": { "description": "Demand forecast" } } }
+    },
+    "/intelligence/forecast/profitability": {
+      "post": { "summary": "Base, optimistic & pessimistic profitability forecast (excludes collected GST)", "responses": { "200": { "description": "Profitability forecast" } } }
+    },
+    "/intelligence/sensitivity": {
+      "post": { "summary": "Read-only sensitivity matrix for material cost shifts", "responses": { "200": { "description": "Sensitivity matrix" } } }
+    },
+    "/intelligence/bi-insights": {
+      "get": { "summary": "Deterministic manufacturing, inventory, procurement & pricing insights", "responses": { "200": { "description": "BI insights" } } }
+    },
+    "/integrations/connectors": {
+      "get": { "summary": "List tenant ERP connectors (secrets redacted)", "responses": { "200": { "description": "Connectors" } } },
+      "post": { "summary": "Create ERP connector with SSRF URL validation", "responses": { "201": { "description": "Created" } } }
+    },
+    "/integrations/connectors/{id}/sync": {
+      "post": { "summary": "Execute idempotent neutral JSON/CSV outbound synchronization", "responses": { "200": { "description": "Sync result" } } }
+    },
+    "/health/live": {
+      "get": { "summary": "Liveness probe", "responses": { "200": { "description": "Alive" } } }
+    },
+    "/health/ready": {
+      "get": { "summary": "Readiness probe (checks PostgreSQL connectivity)", "responses": { "200": { "description": "Ready" } } }
+    },
+    "/metrics": {
+      "get": { "summary": "Prometheus-compatible runtime metrics (restricted by METRICS_TOKEN in production)", "responses": { "200": { "description": "Prometheus metrics" } } }
     }
   }
 }

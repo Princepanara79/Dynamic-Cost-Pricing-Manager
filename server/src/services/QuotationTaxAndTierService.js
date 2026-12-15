@@ -195,17 +195,19 @@ class QuotationTaxAndTierService {
       doc.on('end', () => resolve(Buffer.concat(chunks)));
       doc.on('error', reject);
 
-      // Register Unicode & Gujarati fonts if available
-      const gujPath = process.env.GUJARATI_FONT_PATH || 'C:/Windows/Fonts/shruti.ttf';
-      const gujBoldPath = 'C:/Windows/Fonts/shrutib.ttf';
-      const arialPath = 'C:/Windows/Fonts/arial.ttf';
-      const arialBoldPath = 'C:/Windows/Fonts/arialbd.ttf';
+      // Register portable SIL OFL Noto fonts first (Linux/Docker/macOS/Windows), fallback to system fonts
+      const bundledGujPath = path.resolve(__dirname, '../../assets/fonts/NotoSansGujarati.ttf');
+      const bundledBodyPath = path.resolve(__dirname, '../../assets/fonts/NotoSans.ttf');
+      const gujPath = [process.env.GUJARATI_FONT_PATH, bundledGujPath, 'C:/Windows/Fonts/shruti.ttf'].find((p) => p && fs.existsSync(p));
+      const gujBoldPath = fs.existsSync(bundledGujPath) ? bundledGujPath : 'C:/Windows/Fonts/shrutib.ttf';
+      const bodyPath = [process.env.BODY_FONT_PATH, bundledBodyPath, 'C:/Windows/Fonts/arial.ttf'].find((p) => p && fs.existsSync(p));
+      const bodyBoldPath = [bundledBodyPath, 'C:/Windows/Fonts/arialbd.ttf'].find((p) => p && fs.existsSync(p));
 
-      const hasArial = fs.existsSync(arialPath) && fs.existsSync(arialBoldPath);
-      const hasGujarati = fs.existsSync(gujPath);
+      const hasArial = Boolean(bodyPath && bodyBoldPath);
+      const hasGujarati = Boolean(gujPath);
       if (hasArial) {
-        doc.registerFont('Body', fs.readFileSync(arialPath));
-        doc.registerFont('BodyBold', fs.readFileSync(arialBoldPath));
+        doc.registerFont('Body', fs.readFileSync(bodyPath));
+        doc.registerFont('BodyBold', fs.readFileSync(bodyBoldPath));
       }
       if (hasGujarati) {
         doc.registerFont('Gujarati', fs.readFileSync(gujPath));

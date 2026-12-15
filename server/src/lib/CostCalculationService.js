@@ -1,6 +1,7 @@
 const { Decimal } = require('decimal.js');
 const { Prisma } = require('@prisma/client');
 const prisma = require('./prisma');
+const BomGraphService = require('../services/BomGraphService');
 const {
   toDecimal,
   add,
@@ -435,17 +436,21 @@ class CostCalculationService {
   /**
    * Find affected products from a list of component IDs
    */
-  static async findAffectedProducts(componentIds = [], manufacturerId, db = prisma) {
-    if (componentIds.length === 0) return [];
+  static async findAffectedProducts(componentIds = [], manufacturerId, db = prisma, triggerMaterialId = null) {
+    const orFilters = [];
+    if (componentIds.length > 0) {
+      orFilters.push({ components: { some: { componentId: { in: componentIds.map(Number) } } } });
+    }
+    if (triggerMaterialId) {
+      orFilters.push({ directMaterials: { some: { rawMaterialId: Number(triggerMaterialId) } } });
+    }
+    if (orFilters.length === 0) return [];
+
     return db.product.findMany({
       where: {
         isArchived: false,
         manufacturerId,
-        components: {
-          some: {
-            componentId: { in: componentIds.map(Number) }
-          }
-        }
+        OR: orFilters
       },
       include: {
         components: {
@@ -453,6 +458,11 @@ class CostCalculationService {
             component: {
               select: { id: true, currentCost: true }
             }
+          }
+        },
+        directMaterials: {
+          include: {
+            rawMaterial: true
           }
         },
         packagingConfig: true
@@ -645,7 +655,7 @@ class CostCalculationService {
     triggerMaterialId = null,
     freshComponentCostMap = null
   ) {
-    const affectedProducts = await this.findAffectedProducts(componentIds, manufacturerId, tx);
+    const affectedProducts = await this.findAffectedProducts(componentIds, manufacturerId, tx, triggerMaterialId);
     if (affectedProducts.length === 0) return [];
 
     // Build component cost map if not provided (1 query instead of N per-product queries)
@@ -660,6 +670,7 @@ class CostCalculationService {
     }
 
     const pcUpdates = [];
+    const pmUpdates = [];
     const prodUpdates = [];
     const historyRows = [];
     const updatedProducts = [];
@@ -676,6 +687,11 @@ class CostCalculationService {
           : toDecimal(pc.component.currentCost);
         const lineCost = toDecimal(pc.quantity).times(compCost);
         pcUpdates.push({ id: pc.id, cost: lineCost.toFixed(4) });
+        newProdMatCost = newProdMatCost.plus(lineCost);
+      }
+      for (const pm of (prod.directMaterials || [])) {
+        const lineCost = this.calculateRawMaterialCost(pm.quantity, pm.unit, pm.rawMaterial.currentPrice, pm.rawMaterial.unit);
+        pmUpdates.push({ id: pm.id, cost: lineCost.toFixed(4) });
         newProdMatCost = newProdMatCost.plus(lineCost);
       }
 
@@ -745,16 +761,29 @@ class CostCalculationService {
       });
     }
 
-    // Batch update product_components
-    await this.batchExecuteChunks(pcUpdates, 500, async (chunk) => {
-      const values = Prisma.join(chunk.map(r => Prisma.sql`(${r.id}::int, ${r.cost}::numeric)`));
-      await tx.$executeRaw`
-        UPDATE product_components AS pc
-        SET cost = v.cost
-        FROM (VALUES ${values}) AS v(id, cost)
-        WHERE pc.id = v.id
-      `;
-    });
+    // Batch update product_components & product_materials
+    if (pcUpdates.length > 0) {
+      await this.batchExecuteChunks(pcUpdates, 500, async (chunk) => {
+        const values = Prisma.join(chunk.map(r => Prisma.sql`(${r.id}::int, ${r.cost}::numeric)`));
+        await tx.$executeRaw`
+          UPDATE product_components AS pc
+          SET cost = v.cost
+          FROM (VALUES ${values}) AS v(id, cost)
+          WHERE pc.id = v.id
+        `;
+      });
+    }
+    if (pmUpdates.length > 0) {
+      await this.batchExecuteChunks(pmUpdates, 500, async (chunk) => {
+        const values = Prisma.join(chunk.map(r => Prisma.sql`(${r.id}::int, ${r.cost}::numeric)`));
+        await tx.$executeRaw`
+          UPDATE product_materials AS pm
+          SET cost = v.cost
+          FROM (VALUES ${values}) AS v(id, cost)
+          WHERE pm.id = v.id
+        `;
+      });
+    }
 
     // Batch update products
     await this.batchExecuteChunks(prodUpdates, 500, async (chunk) => {
@@ -878,74 +907,95 @@ class CostCalculationService {
         }
       });
 
-      // 2. Find and recalculate affected components inside transaction (batched)
-      const affectedComponents = await this.findAffectedComponents(materialId, manufacturerId, tx);
-      const updatedComponents = [];
-      const cmUpdates = [];
-      const compUpdates = [];
-      const freshComponentCostMap = new Map();
+      // 2. Find and recalculate affected components inside transaction (topological if recursive BOM exists)
+      const hasRecursiveDeps = (await tx.componentDependency.count({ where: { manufacturerId } })) > 0;
+      let updatedComponents = [];
+      let freshComponentCostMap = new Map();
+      let componentIds = [];
 
-      for (const comp of affectedComponents) {
-        const oldCompCost = toDecimal(comp.currentCost);
+      if (hasRecursiveDeps) {
+        const seedRows = await tx.componentMaterial.findMany({
+          where: { rawMaterialId: materialId, component: { manufacturerId, isArchived: false } },
+          select: { componentId: true }
+        });
+        const seedIds = [...new Set(seedRows.map(r => r.componentId))];
+        const topoRes = await BomGraphService.recalculateComponentsTopoInTx(
+          tx,
+          manufacturerId,
+          seedIds,
+          new Map([[materialId, targetNewPrice]])
+        );
+        componentIds = topoRes.affectedComponentIds;
+        updatedComponents = topoRes.updatedComponents;
+        freshComponentCostMap = topoRes.freshComponentCostMap;
+      } else {
+        const affectedComponents = await this.findAffectedComponents(materialId, manufacturerId, tx);
+        const cmUpdates = [];
+        const compUpdates = [];
 
-        let newCompMatCost = new Decimal(0);
-        for (const cm of comp.materials) {
-          const rate = cm.rawMaterialId === materialId
-            ? targetNewPrice
-            : toDecimal(cm.rawMaterial.currentPrice);
-          const lineCost = this.calculateRawMaterialCost(cm.quantity, cm.unit, rate, cm.rawMaterial.unit);
-          cmUpdates.push({ id: cm.id, cost: lineCost.toFixed(4) });
-          newCompMatCost = newCompMatCost.plus(lineCost);
+        for (const comp of affectedComponents) {
+          const oldCompCost = toDecimal(comp.currentCost);
+
+          let newCompMatCost = new Decimal(0);
+          for (const cm of comp.materials) {
+            const rate = cm.rawMaterialId === materialId
+              ? targetNewPrice
+              : toDecimal(cm.rawMaterial.currentPrice);
+            const lineCost = this.calculateRawMaterialCost(cm.quantity, cm.unit, rate, cm.rawMaterial.unit);
+            cmUpdates.push({ id: cm.id, cost: lineCost.toFixed(4) });
+            newCompMatCost = newCompMatCost.plus(lineCost);
+          }
+
+          const newTotalCompCost = newCompMatCost.plus(toDecimal(comp.additionalCost));
+          freshComponentCostMap.set(comp.id, newTotalCompCost);
+
+          compUpdates.push({
+            id: comp.id,
+            previousCost: oldCompCost.toFixed(4),
+            currentCost: newTotalCompCost.toFixed(4)
+          });
+
+          updatedComponents.push({
+            id: comp.id,
+            name: comp.name,
+            oldCost: oldCompCost.toDecimalPlaces(2).toNumber(),
+            newCost: newTotalCompCost.toDecimalPlaces(2).toNumber()
+          });
         }
 
-        const newTotalCompCost = newCompMatCost.plus(toDecimal(comp.additionalCost));
-        freshComponentCostMap.set(comp.id, newTotalCompCost);
+        if (cmUpdates.length > 0) {
+          await this.batchExecuteChunks(cmUpdates, 500, async (chunk) => {
+            const values = Prisma.join(chunk.map(r => Prisma.sql`(${r.id}::int, ${r.cost}::numeric)`));
+            await tx.$executeRaw`
+              UPDATE component_materials AS cm
+              SET cost = v.cost
+              FROM (VALUES ${values}) AS v(id, cost)
+              WHERE cm.id = v.id
+            `;
+          });
+        }
 
-        compUpdates.push({
-          id: comp.id,
-          previousCost: oldCompCost.toFixed(4),
-          currentCost: newTotalCompCost.toFixed(4)
-        });
+        if (compUpdates.length > 0) {
+          await this.batchExecuteChunks(compUpdates, 500, async (chunk) => {
+            const values = Prisma.join(
+              chunk.map(r => Prisma.sql`(${r.id}::int, ${r.previousCost}::numeric, ${r.currentCost}::numeric)`)
+            );
+            await tx.$executeRaw`
+              UPDATE components AS c
+              SET
+                "previousCost" = v.prev_cost,
+                "currentCost" = v.curr_cost,
+                "updatedAt" = ${now}::timestamptz
+              FROM (VALUES ${values}) AS v(id, prev_cost, curr_cost)
+              WHERE c.id = v.id AND c."manufacturerId" = ${Number(manufacturerId)}::int
+            `;
+          });
+        }
 
-        updatedComponents.push({
-          id: comp.id,
-          name: comp.name,
-          oldCost: oldCompCost.toDecimalPlaces(2).toNumber(),
-          newCost: newTotalCompCost.toDecimalPlaces(2).toNumber()
-        });
-      }
-
-      if (cmUpdates.length > 0) {
-        await this.batchExecuteChunks(cmUpdates, 500, async (chunk) => {
-          const values = Prisma.join(chunk.map(r => Prisma.sql`(${r.id}::int, ${r.cost}::numeric)`));
-          await tx.$executeRaw`
-            UPDATE component_materials AS cm
-            SET cost = v.cost
-            FROM (VALUES ${values}) AS v(id, cost)
-            WHERE cm.id = v.id
-          `;
-        });
-      }
-
-      if (compUpdates.length > 0) {
-        await this.batchExecuteChunks(compUpdates, 500, async (chunk) => {
-          const values = Prisma.join(
-            chunk.map(r => Prisma.sql`(${r.id}::int, ${r.previousCost}::numeric, ${r.currentCost}::numeric)`)
-          );
-          await tx.$executeRaw`
-            UPDATE components AS c
-            SET
-              "previousCost" = v.prev_cost,
-              "currentCost" = v.curr_cost,
-              "updatedAt" = ${now}::timestamptz
-            FROM (VALUES ${values}) AS v(id, prev_cost, curr_cost)
-            WHERE c.id = v.id AND c."manufacturerId" = ${Number(manufacturerId)}::int
-          `;
-        });
+        componentIds = affectedComponents.map(c => c.id);
       }
 
       // 3. Find and recalculate affected products inside transaction (batched)
-      const componentIds = affectedComponents.map(c => c.id);
       const updatedProducts = await this.recalculateAffectedProductsInsideTx(
         tx,
         componentIds,
@@ -1092,6 +1142,8 @@ class CostCalculationService {
   static buildProductCostingData({
     components,
     compMap,
+    directMaterials = [],
+    rmMap = new Map(),
     packagingConfigs = [],
     manualPackagingCost = 0,
     labourCost = 0,
@@ -1107,6 +1159,7 @@ class CostCalculationService {
   }) {
     let calculatedProductMatCost = new Decimal(0);
     const calculatedComponents = [];
+    const calculatedDirectMaterials = [];
 
     for (const item of components) {
       const comp = compMap.get(Number(item.componentId));
@@ -1124,6 +1177,25 @@ class CostCalculationService {
       const row = { componentId: comp.id, quantity: qty, cost: lineCost };
       if (productId !== null) row.productId = Number(productId);
       calculatedComponents.push(row);
+    }
+
+    for (const dm of (directMaterials || [])) {
+      const mat = rmMap.get(Number(dm.rawMaterialId));
+      if (!mat) {
+        throw new ValidationError(`Raw material #${dm.rawMaterialId} not found`);
+      }
+      const qty = parseDecimalInput(dm.quantity, `quantity for '${mat.name}'`, {
+        required: true,
+        min: 0,
+        allowZero: false
+      });
+      const unit = (dm.unit || mat.unit).trim();
+      const lineCost = this.calculateRawMaterialCost(qty, unit, mat.currentPrice, mat.unit);
+      calculatedProductMatCost = calculatedProductMatCost.plus(lineCost);
+
+      const row = { rawMaterialId: mat.id, quantity: qty, unit, cost: lineCost };
+      if (productId !== null) row.productId = Number(productId);
+      calculatedDirectMaterials.push(row);
     }
 
     let packagingCost = parseDecimalInput(manualPackagingCost, 'packagingCost', { defaultValue: 0, min: 0 });
@@ -1154,6 +1226,7 @@ class CostCalculationService {
 
     return {
       calculatedComponents,
+      calculatedDirectMaterials,
       mfgResult,
       pricing,
       validProfitPct,

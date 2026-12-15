@@ -1,5 +1,7 @@
 const { Decimal } = require('decimal.js');
 const prisma = require('../lib/prisma');
+const IntelligentPricingService = require('../services/IntelligentPricingService');
+const ForecastingAndBiService = require('../services/ForecastingAndBiService');
 const { getTenantContext } = require('../middleware/auth');
 const { parseDecimalInput } = require('../utils/validation');
 const { toDecimal } = require('../utils/decimalUtils');
@@ -185,7 +187,88 @@ const getCommercialDashboard = async (req, res, next) => {
   }
 };
 
+// GET /api/intelligence/pricing-recommendations/:productId
+const getPricingRecommendations = async (req, res, next) => {
+  try {
+    const { manufacturerId } = getTenantContext(req);
+    const result = await IntelligentPricingService.getProductRecommendations(manufacturerId, req.params.productId, req.query);
+    if (!result) return res.status(404).json({ error: 'Product not found' });
+    res.json(result);
+  } catch (error) {
+    next(error);
+  }
+};
+
+// GET /api/intelligence/forecast/material/:rawMaterialId
+const forecastMaterialCost = async (req, res, next) => {
+  try {
+    const { manufacturerId } = getTenantContext(req);
+    const horizonDays = req.query.horizonDays || 30;
+    const result = await ForecastingAndBiService.forecastMaterialCost(manufacturerId, req.params.rawMaterialId, horizonDays);
+    if (!result) return res.status(404).json({ error: 'Raw material not found' });
+    res.json(result);
+  } catch (error) {
+    next(error);
+  }
+};
+
+// GET /api/intelligence/forecast/demand/:productId
+const forecastProductDemand = async (req, res, next) => {
+  try {
+    const { manufacturerId } = getTenantContext(req);
+    const horizonPeriods = req.query.horizonPeriods || 4;
+    const result = await ForecastingAndBiService.forecastProductDemand(manufacturerId, req.params.productId, horizonPeriods);
+    if (!result) return res.status(404).json({ error: 'Product not found' });
+    res.json(result);
+  } catch (error) {
+    next(error);
+  }
+};
+
+// POST /api/intelligence/forecast/profitability
+const forecastProfitability = async (req, res, next) => {
+  try {
+    const result = ForecastingAndBiService.computeProfitabilityForecast(req.body || {});
+    res.json(result);
+  } catch (error) {
+    next(error);
+  }
+};
+
+// POST /api/intelligence/sensitivity
+const computeSensitivity = async (req, res, next) => {
+  try {
+    const { manufacturerId } = getTenantContext(req);
+    const { productId, salesQty = 100, discountPct = 0 } = req.body || {};
+    const product = await prisma.product.findFirst({
+      where: { id: Number(productId), manufacturerId }
+    });
+    if (!product) return res.status(404).json({ error: 'Product not found' });
+    const matrix = ForecastingAndBiService.computeSensitivityMatrix({ product, salesQty, discountPct });
+    res.json({ productId: product.id, name: product.name, matrix });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// GET /api/intelligence/bi-insights
+const getBusinessIntelligenceInsights = async (req, res, next) => {
+  try {
+    const { manufacturerId } = getTenantContext(req);
+    const result = await ForecastingAndBiService.getBusinessIntelligenceInsights(manufacturerId);
+    res.json(result);
+  } catch (error) {
+    next(error);
+  }
+};
+
 module.exports = {
   analyzeBreakEven,
-  getCommercialDashboard
+  getCommercialDashboard,
+  getPricingRecommendations,
+  forecastMaterialCost,
+  forecastProductDemand,
+  forecastProfitability,
+  computeSensitivity,
+  getBusinessIntelligenceInsights
 };

@@ -1,5 +1,6 @@
 const prisma = require('../lib/prisma');
 const CostCalculationService = require('../lib/CostCalculationService');
+const BomGraphService = require('../services/BomGraphService');
 const { toDecimal } = require('../utils/decimalUtils');
 const { getTenantContext } = require('../middleware/auth');
 const { parsePositiveInt, sanitizeSortBy, parseDecimalInput } = require('../utils/validation');
@@ -42,8 +43,13 @@ const getComponents = async (req, res, next) => {
               rawMaterial: { select: { id: true, name: true, category: true, currentPrice: true, unit: true } }
             }
           },
+          subComponents: {
+            include: {
+              childComponent: { select: { id: true, name: true, currentCost: true } }
+            }
+          },
           _count: {
-            select: { productComponents: true }
+            select: { productComponents: true, usedInComponents: true }
           }
         }
       }),
@@ -57,13 +63,19 @@ const getComponents = async (req, res, next) => {
         name: c.name,
         description: c.description,
         additionalCost: toDecimal(c.additionalCost).toNumber(),
+        labourCost: toDecimal(c.labourCost).toNumber(),
+        machineryCost: toDecimal(c.machineryCost).toNumber(),
+        overheadCost: toDecimal(c.overheadCost).toNumber(),
+        wastagePct: toDecimal(c.wastagePct).toNumber(),
         currentCost: toDecimal(c.currentCost).toNumber(),
         previousCost: c.previousCost ? toDecimal(c.previousCost).toNumber() : null,
         status: c.status,
         isArchived: c.isArchived,
         updatedAt: c.updatedAt,
         materialsCount: materialCount,
+        subComponentsCount: c.subComponents.length,
         productsCount: c._count.productComponents,
+        usedInComponentsCount: c._count.usedInComponents,
         materials: c.materials.map(m => ({
           id: m.id,
           rawMaterialId: m.rawMaterialId,
@@ -74,6 +86,16 @@ const getComponents = async (req, res, next) => {
           rate: toDecimal(m.rawMaterial.currentPrice).toNumber(),
           materialUnit: m.rawMaterial.unit,
           cost: toDecimal(m.cost).toNumber()
+        })),
+        subComponents: c.subComponents.map(s => ({
+          id: s.id,
+          childComponentId: s.childComponentId,
+          name: s.childComponent.name,
+          quantity: toDecimal(s.quantity).toNumber(),
+          unit: s.unit,
+          wastagePct: toDecimal(s.wastagePct).toNumber(),
+          unitCost: toDecimal(s.childComponent.currentCost).toNumber(),
+          cost: toDecimal(s.cost).toNumber()
         }))
       };
     });
@@ -152,59 +174,93 @@ const getComponentById = async (req, res, next) => {
 const createComponent = async (req, res, next) => {
   try {
     const { manufacturerId, userId } = getTenantContext(req);
-    const { name, description, additionalCost = 0, materials = [] } = req.body;
+    const {
+      name,
+      description,
+      additionalCost = 0,
+      labourCost = 0,
+      machineryCost = 0,
+      overheadCost = 0,
+      wastagePct = 0,
+      materials = [],
+      subComponents = []
+    } = req.body;
 
     if (!name || name.trim() === '') {
       return res.status(400).json({ error: 'Component name is required' });
     }
 
-    if (!materials || materials.length === 0) {
-      return res.status(400).json({ error: 'At least one raw material is required for the component BOM' });
+    if ((!materials || materials.length === 0) && (!subComponents || subComponents.length === 0)) {
+      return res.status(400).json({ error: 'At least one raw material or subcomponent is required for the component BOM' });
     }
-
-    // Fetch raw materials to verify rates AND tenant ownership
-    const rawMaterialIds = [...new Set(materials.map(m => Number(m.rawMaterialId)))];
-    const rawMaterialsList = await prisma.rawMaterial.findMany({
-      where: { id: { in: rawMaterialIds }, manufacturerId }
-    });
-
-    if (rawMaterialsList.length !== rawMaterialIds.length) {
-      return res.status(403).json({ error: 'One or more raw materials do not exist or belong to another manufacturer.' });
-    }
-
-    const rmMap = new Map(rawMaterialsList.map(r => [r.id, r]));
-    const { calculatedMaterials, totalMaterialCost } = CostCalculationService.buildComponentMaterialsData(materials, rmMap);
 
     const addCost = parseDecimalInput(additionalCost, 'additionalCost', { defaultValue: 0, min: 0 });
-    const totalComponentCost = totalMaterialCost.plus(addCost);
+    const labCost = parseDecimalInput(labourCost, 'labourCost', { defaultValue: 0, min: 0 });
+    const machCost = parseDecimalInput(machineryCost, 'machineryCost', { defaultValue: 0, min: 0 });
+    const ovhCost = parseDecimalInput(overheadCost, 'overheadCost', { defaultValue: 0, min: 0 });
+    const wastPct = parseDecimalInput(wastagePct, 'wastagePct', { defaultValue: 0, min: 0, max: 100 });
 
-    const component = await prisma.component.create({
-      data: {
-        manufacturerId,
-        name,
-        description,
+    const component = await prisma.$transaction(async (tx) => {
+      await CostCalculationService.acquireTenantCostLock(tx, manufacturerId);
+
+      let calculatedMaterials = [];
+      if (materials.length > 0) {
+        const rawMaterialIds = [...new Set(materials.map(m => parsePositiveInt(m.rawMaterialId, 'rawMaterialId')))];
+        const rawMaterialsList = await tx.rawMaterial.findMany({
+          where: { id: { in: rawMaterialIds }, manufacturerId }
+        });
+        if (rawMaterialsList.length !== rawMaterialIds.length) {
+          const err = new Error('One or more raw materials do not exist or belong to another manufacturer.');
+          err.statusCode = 403;
+          throw err;
+        }
+        const rmMap = new Map(rawMaterialsList.map(r => [r.id, r]));
+        ({ calculatedMaterials } = CostCalculationService.buildComponentMaterialsData(materials, rmMap));
+      }
+
+      const calculatedSubs = await BomGraphService.validateAndBuildSubComponentsInTx(tx, manufacturerId, null, subComponents);
+      const breakdown = BomGraphService.calculateComponentBreakdown({
+        materialRows: calculatedMaterials,
+        subComponentRows: calculatedSubs,
         additionalCost: addCost,
-        currentCost: totalComponentCost,
-        materials: {
-          create: calculatedMaterials
-        }
-      },
-      include: {
-        materials: {
-          include: { rawMaterial: true }
-        }
-      }
-    });
+        labourCost: labCost,
+        machineryCost: machCost,
+        overheadCost: ovhCost,
+        wastagePct: wastPct
+      });
 
-    await prisma.auditLog.create({
-      data: {
-        manufacturerId,
-        userId,
-        action: 'CREATE',
-        entity: 'Component',
-        entityId: component.id,
-        details: `Created component '${name}' with total cost ₹${totalComponentCost.toFixed(2)}`
-      }
+      const created = await tx.component.create({
+        data: {
+          manufacturerId,
+          name: name.trim(),
+          description,
+          additionalCost: addCost,
+          labourCost: labCost,
+          machineryCost: machCost,
+          overheadCost: ovhCost,
+          wastagePct: wastPct,
+          currentCost: breakdown.totalCost,
+          ...(calculatedMaterials.length > 0 ? { materials: { create: calculatedMaterials } } : {}),
+          ...(calculatedSubs.length > 0 ? { subComponents: { create: calculatedSubs } } : {})
+        },
+        include: {
+          materials: { include: { rawMaterial: true } },
+          subComponents: { include: { childComponent: true } }
+        }
+      });
+
+      await tx.auditLog.create({
+        data: {
+          manufacturerId,
+          userId,
+          action: 'CREATE',
+          entity: 'Component',
+          entityId: created.id,
+          details: `Created component '${created.name}' with total cost ₹${breakdown.totalCost.toFixed(2)}`
+        }
+      });
+
+      return created;
     });
 
     res.status(201).json(component);
@@ -218,7 +274,17 @@ const updateComponent = async (req, res, next) => {
   try {
     const { manufacturerId, userId } = getTenantContext(req);
     const id = parsePositiveInt(req.params.id, 'componentId');
-    const { name, description, additionalCost = 0, materials = [] } = req.body;
+    const {
+      name,
+      description,
+      additionalCost = 0,
+      labourCost = 0,
+      machineryCost = 0,
+      overheadCost = 0,
+      wastagePct = 0,
+      materials = [],
+      subComponents = []
+    } = req.body;
     const now = new Date();
 
     const updated = await prisma.$transaction(async (tx) => {
@@ -234,39 +300,58 @@ const updateComponent = async (req, res, next) => {
         throw err;
       }
 
-      if (!materials || materials.length === 0) {
-        const err = new Error('At least one raw material is required for the component BOM');
+      if ((!materials || materials.length === 0) && (!subComponents || subComponents.length === 0)) {
+        const err = new Error('At least one raw material or subcomponent is required for the component BOM');
         err.statusCode = 400;
         throw err;
       }
 
       const addCost = parseDecimalInput(additionalCost, 'additionalCost', { defaultValue: 0, min: 0 });
-      const rawMaterialIds = [...new Set(materials.map(m => parsePositiveInt(m.rawMaterialId, 'rawMaterialId')))];
+      const labCost = parseDecimalInput(labourCost, 'labourCost', { defaultValue: 0, min: 0 });
+      const machCost = parseDecimalInput(machineryCost, 'machineryCost', { defaultValue: 0, min: 0 });
+      const ovhCost = parseDecimalInput(overheadCost, 'overheadCost', { defaultValue: 0, min: 0 });
+      const wastPct = parseDecimalInput(wastagePct, 'wastagePct', { defaultValue: 0, min: 0, max: 100 });
 
-      // Verify raw materials ownership inside locked transaction
-      const rawMaterialsList = await tx.rawMaterial.findMany({
-        where: { id: { in: rawMaterialIds }, manufacturerId }
-      });
-
-      if (rawMaterialsList.length !== rawMaterialIds.length) {
-        const err = new Error('One or more raw materials do not exist or belong to another manufacturer.');
-        err.statusCode = 403;
-        throw err;
+      let calculatedMaterials = [];
+      if (materials.length > 0) {
+        const rawMaterialIds = [...new Set(materials.map(m => parsePositiveInt(m.rawMaterialId, 'rawMaterialId')))];
+        const rawMaterialsList = await tx.rawMaterial.findMany({
+          where: { id: { in: rawMaterialIds }, manufacturerId }
+        });
+        if (rawMaterialsList.length !== rawMaterialIds.length) {
+          const err = new Error('One or more raw materials do not exist or belong to another manufacturer.');
+          err.statusCode = 403;
+          throw err;
+        }
+        const rmMap = new Map(rawMaterialsList.map(r => [r.id, r]));
+        ({ calculatedMaterials } = CostCalculationService.buildComponentMaterialsData(materials, rmMap, id));
       }
 
-      const rmMap = new Map(rawMaterialsList.map(r => [r.id, r]));
-      const { calculatedMaterials, totalMaterialCost } = CostCalculationService.buildComponentMaterialsData(materials, rmMap, id);
+      const calculatedSubs = await BomGraphService.validateAndBuildSubComponentsInTx(tx, manufacturerId, id, subComponents);
+      const breakdown = BomGraphService.calculateComponentBreakdown({
+        materialRows: calculatedMaterials,
+        subComponentRows: calculatedSubs,
+        additionalCost: addCost,
+        labourCost: labCost,
+        machineryCost: machCost,
+        overheadCost: ovhCost,
+        wastagePct: wastPct
+      });
 
-      const totalComponentCost = totalMaterialCost.plus(addCost);
+      const totalComponentCost = breakdown.totalCost;
       const oldCost = toDecimal(existing.currentCost);
 
-      await tx.componentMaterial.deleteMany({
-        where: { componentId: id }
-      });
+      await tx.componentMaterial.deleteMany({ where: { componentId: id } });
+      if (calculatedMaterials.length > 0) {
+        await tx.componentMaterial.createMany({ data: calculatedMaterials });
+      }
 
-      await tx.componentMaterial.createMany({
-        data: calculatedMaterials
-      });
+      await tx.componentDependency.deleteMany({ where: { parentComponentId: id } });
+      if (calculatedSubs.length > 0) {
+        await tx.componentDependency.createMany({
+          data: calculatedSubs.map((s) => ({ ...s, parentComponentId: id }))
+        });
+      }
 
       await tx.component.update({
         where: { id },
@@ -274,6 +359,10 @@ const updateComponent = async (req, res, next) => {
           name: name || existing.name,
           description: description !== undefined ? description : existing.description,
           additionalCost: addCost,
+          labourCost: labCost,
+          machineryCost: machCost,
+          overheadCost: ovhCost,
+          wastagePct: wastPct,
           currentCost: totalComponentCost,
           previousCost: oldCost,
           updatedAt: now
@@ -282,12 +371,15 @@ const updateComponent = async (req, res, next) => {
 
       if (!totalComponentCost.equals(oldCost)) {
         const reason = `Component '${name || existing.name}' cost updated from ₹${oldCost.toFixed(2)} to ₹${totalComponentCost.toFixed(2)}`;
+        const topoRes = await BomGraphService.recalculateComponentsTopoInTx(tx, manufacturerId, [id]);
         await CostCalculationService.recalculateAffectedProductsInsideTx(
           tx,
-          [id],
+          topoRes.affectedComponentIds,
           manufacturerId,
           now,
-          reason
+          reason,
+          null,
+          topoRes.freshComponentCostMap
         );
       }
 
@@ -323,7 +415,7 @@ const duplicateComponent = async (req, res, next) => {
     const { id } = req.params;
     const source = await prisma.component.findFirst({
       where: { id: Number(id), manufacturerId },
-      include: { materials: true }
+      include: { materials: true, subComponents: true }
     });
 
     if (!source) {
@@ -336,6 +428,10 @@ const duplicateComponent = async (req, res, next) => {
         name: `${source.name} (Copy)`,
         description: source.description,
         additionalCost: source.additionalCost,
+        labourCost: source.labourCost,
+        machineryCost: source.machineryCost,
+        overheadCost: source.overheadCost,
+        wastagePct: source.wastagePct,
         currentCost: source.currentCost,
         materials: {
           create: source.materials.map(m => ({
@@ -344,10 +440,23 @@ const duplicateComponent = async (req, res, next) => {
             unit: m.unit,
             cost: m.cost
           }))
-        }
+        },
+        ...(source.subComponents.length > 0 ? {
+          subComponents: {
+            create: source.subComponents.map(s => ({
+              manufacturerId,
+              childComponentId: s.childComponentId,
+              quantity: s.quantity,
+              unit: s.unit,
+              wastagePct: s.wastagePct,
+              cost: s.cost
+            }))
+          }
+        } : {})
       },
       include: {
-        materials: { include: { rawMaterial: true } }
+        materials: { include: { rawMaterial: true } },
+        subComponents: { include: { childComponent: true } }
       }
     });
 
@@ -366,7 +475,7 @@ const deleteComponent = async (req, res, next) => {
     const existing = await prisma.component.findFirst({
       where: { id: compId, manufacturerId },
       include: {
-        _count: { select: { productComponents: true } }
+        _count: { select: { productComponents: true, usedInComponents: true } }
       }
     });
 
@@ -374,19 +483,20 @@ const deleteComponent = async (req, res, next) => {
       return res.status(404).json({ error: 'Component not found or access denied' });
     }
 
-    if (existing._count.productComponents > 0) {
+    if (existing._count.productComponents > 0 || existing._count.usedInComponents > 0) {
       const archived = await prisma.component.update({
         where: { id: compId },
         data: { isArchived: true, status: 'archived', archivedAt: new Date() }
       });
       return res.json({
-        message: `Component is used in ${existing._count.productComponents} products and has been archived.`,
+        message: `Component is used in ${existing._count.productComponents} products and ${existing._count.usedInComponents} assemblies and has been archived.`,
         archived: true,
         component: archived
       });
     }
 
     await prisma.$transaction(async (tx) => {
+      await tx.componentDependency.deleteMany({ where: { parentComponentId: compId } });
       await tx.componentMaterial.deleteMany({ where: { componentId: compId } });
       await tx.component.delete({ where: { id: compId } });
     });
@@ -397,9 +507,25 @@ const deleteComponent = async (req, res, next) => {
   }
 };
 
+// GET /api/components/:id/bom-tree
+const getComponentBomTree = async (req, res, next) => {
+  try {
+    const { manufacturerId } = getTenantContext(req);
+    const id = parsePositiveInt(req.params.id, 'componentId');
+    const result = await BomGraphService.getComponentBomTree(manufacturerId, id);
+    if (!result) {
+      return res.status(404).json({ error: 'Component not found or access denied' });
+    }
+    res.json(result);
+  } catch (error) {
+    next(error);
+  }
+};
+
 module.exports = {
   getComponents,
   getComponentById,
+  getComponentBomTree,
   createComponent,
   updateComponent,
   duplicateComponent,

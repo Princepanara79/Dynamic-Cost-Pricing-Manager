@@ -1,6 +1,7 @@
 const { Decimal } = require('decimal.js');
 const prisma = require('../lib/prisma');
 const CostCalculationService = require('../lib/CostCalculationService');
+const BomGraphService = require('./BomGraphService');
 const AlertService = require('./AlertService');
 const { toDecimal } = require('../utils/decimalUtils');
 const { convertQuantity } = require('../utils/unitConversion');
@@ -286,43 +287,23 @@ class BulkPricingAndControlService {
       });
       const affectedCompIds = [...new Set(compMats.map((cm) => cm.componentId))];
 
-      if (affectedCompIds.length > 0) {
-        const comps = await tx.component.findMany({
-          where: { id: { in: affectedCompIds }, manufacturerId },
-          include: { materials: { include: { rawMaterial: true } } }
-        });
+      let allAffectedCompIds = affectedCompIds;
+      let freshComponentCostMap = null;
 
-        for (const comp of comps) {
-          let totalMatCost = new Decimal(0);
-          for (const cm of comp.materials) {
-            const qtyInRmUnit = convertQuantity(cm.quantity, cm.unit, cm.rawMaterial.unit);
-            const lineCost = qtyInRmUnit.times(toDecimal(cm.rawMaterial.currentPrice));
-            totalMatCost = totalMatCost.plus(lineCost);
-            if (proposedMap.has(cm.rawMaterialId)) {
-              await tx.componentMaterial.update({
-                where: { id: cm.id },
-                data: { cost: lineCost }
-              });
-            }
-          }
-          const newCompCost = totalMatCost.plus(toDecimal(comp.additionalCost));
-          await tx.component.update({
-            where: { id: comp.id },
-            data: {
-              previousCost: comp.currentCost,
-              currentCost: newCompCost
-            }
-          });
-        }
+      if (affectedCompIds.length > 0) {
+        const topoRes = await BomGraphService.recalculateComponentsTopoInTx(tx, manufacturerId, affectedCompIds);
+        allAffectedCompIds = topoRes.affectedComponentIds;
+        freshComponentCostMap = topoRes.freshComponentCostMap;
       }
 
       const affectedProducts = await CostCalculationService.recalculateAffectedProductsInsideTx(
         tx,
-        affectedCompIds,
+        allAffectedCompIds,
         manufacturerId,
         now,
         reason,
-        materialIds.length === 1 ? materialIds[0] : null
+        materialIds.length === 1 ? materialIds[0] : null,
+        freshComponentCostMap
       );
 
       const affectedProdIds = affectedProducts.map((p) => p.id);

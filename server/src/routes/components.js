@@ -4,6 +4,7 @@ const { authenticate, authorize } = require('../middleware/auth');
 const {
   getComponents,
   getComponentById,
+  getComponentBomTree,
   createComponent,
   updateComponent,
   duplicateComponent,
@@ -13,6 +14,7 @@ const {
 router.use(authenticate);
 
 router.get('/', getComponents);
+router.get('/:id/bom-tree', getComponentBomTree);
 router.get('/:id', getComponentById);
 router.post('/', authorize(['manufacturer_admin', 'manufacturer', 'super_admin']), createComponent);
 router.put('/:id', authorize(['manufacturer_admin', 'manufacturer', 'super_admin']), updateComponent);

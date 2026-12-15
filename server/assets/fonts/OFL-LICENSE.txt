@@ -1,0 +1,14 @@
+Bundled Fonts License Notice
+============================
+
+The fonts in this directory:
+- NotoSans.ttf
+- NotoSansGujarati.ttf
+
+are part of the Google Noto Fonts project and are licensed under the
+SIL Open Font License (OFL), Version 1.1.
+
+Full license text: https://scripts.sil.org/OFL
+Copyright: Google LLC (Noto Project Authors).
+Redistribution in source and binary forms, including inside Docker containers,
+is permitted under the terms of the SIL Open Font License 1.1.

@@ -106,6 +106,7 @@ model RawMaterial {
   supplierMaterials     SupplierMaterial[]
   inventoryTransactions InventoryTransaction[]
   batchConsumptions     BatchMaterialConsumption[]
+  productMaterials      ProductMaterial[]
 
   @@unique([manufacturerId, name])
   @@index([manufacturerId, category])
@@ -136,6 +137,10 @@ model Component {
   name           String
   description    String?
   additionalCost Decimal   @default(0)
+  labourCost     Decimal   @default(0)
+  machineryCost  Decimal   @default(0)
+  overheadCost   Decimal   @default(0)
+  wastagePct     Decimal   @default(0)
   currentCost    Decimal   @default(0)
   previousCost   Decimal?
   status         String    @default("active")
@@ -144,13 +149,36 @@ model Component {
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
 
-  manufacturer      Manufacturer         @relation(fields: [manufacturerId], references: [id], onDelete: Cascade)
+  manufacturer      Manufacturer          @relation(fields: [manufacturerId], references: [id], onDelete: Cascade)
   materials         ComponentMaterial[]
+  subComponents     ComponentDependency[] @relation("ParentComponent")
+  usedInComponents  ComponentDependency[] @relation("ChildComponent")
   productComponents ProductComponent[]
 
   @@unique([manufacturerId, name])
   @@index([manufacturerId, isArchived, name])
   @@map("components")
+}
+
+model ComponentDependency {
+  id                Int      @id @default(autoincrement())
+  manufacturerId    Int
+  parentComponentId Int
+  childComponentId  Int
+  quantity          Decimal
+  unit              String   @default("unit")
+  wastagePct        Decimal  @default(0)
+  cost              Decimal  @default(0)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  parentComponent Component @relation("ParentComponent", fields: [parentComponentId], references: [id], onDelete: Cascade)
+  childComponent  Component @relation("ChildComponent", fields: [childComponentId], references: [id])
+
+  @@unique([parentComponentId, childComponentId])
+  @@index([manufacturerId, parentComponentId])
+  @@index([manufacturerId, childComponentId])
+  @@map("component_dependencies")
 }
 
 model ComponentMaterial {
@@ -207,6 +235,7 @@ model Product {
 
   manufacturer      Manufacturer         @relation(fields: [manufacturerId], references: [id], onDelete: Cascade)
   components        ProductComponent[]
+  directMaterials   ProductMaterial[]
   clientPrices      ClientProductPrice[]
   costHistory       CostChangeHistory[]
   sales             Sale[]
@@ -825,4 +854,82 @@ model InventoryTransaction {
   @@index([manufacturerId, rawMaterialId, effectiveDate])
   @@index([manufacturerId, createdAt])
   @@map("inventory_transactions")
+}
+
+model ProductMaterial {
+  id            Int     @id @default(autoincrement())
+  productId     Int
+  rawMaterialId Int
+  quantity      Decimal
+  unit          String
+  cost          Decimal @default(0)
+
+  product     Product     @relation(fields: [productId], references: [id], onDelete: Cascade)
+  rawMaterial RawMaterial @relation(fields: [rawMaterialId], references: [id])
+
+  @@index([productId])
+  @@index([rawMaterialId])
+  @@map("product_materials")
+}
+
+model IntegrationConnector {
+  id               Int       @id @default(autoincrement())
+  manufacturerId   Int
+  name             String
+  provider         String    // generic_rest, generic_csv, webhook, tally_prime, zoho_books, odoo, sap
+  status           String    @default("unconfigured") // unconfigured, active, paused, error
+  baseUrl          String?
+  webhookSecret    String?
+  fieldMappingJson Json?
+  configJson       Json?
+  lastSyncAt       DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  syncLogs        IntegrationSyncLog[]
+  externalMapping ExternalRecordMapping[]
+
+  @@unique([manufacturerId, name])
+  @@index([manufacturerId, provider])
+  @@map("integration_connectors")
+}
+
+model IntegrationSyncLog {
+  id              Int      @id @default(autoincrement())
+  manufacturerId  Int
+  connectorId     Int
+  direction       String   // inbound, outbound
+  entityType      String
+  idempotencyKey  String
+  externalId      String?
+  status          String   // success, failed, duplicate_skipped
+  requestPayload  Json?
+  responsePayload Json?
+  errorMessage    String?
+  attempts        Int      @default(1)
+  createdAt       DateTime @default(now())
+
+  connector IntegrationConnector @relation(fields: [connectorId], references: [id], onDelete: Cascade)
+
+  @@unique([manufacturerId, connectorId, idempotencyKey])
+  @@index([manufacturerId, createdAt])
+  @@map("integration_sync_logs")
+}
+
+model ExternalRecordMapping {
+  id                Int       @id @default(autoincrement())
+  manufacturerId    Int
+  connectorId       Int
+  entityType        String
+  internalId        Int
+  externalId        String
+  externalUpdatedAt DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  connector IntegrationConnector @relation(fields: [connectorId], references: [id], onDelete: Cascade)
+
+  @@unique([connectorId, entityType, externalId])
+  @@index([manufacturerId, entityType, internalId])
+  @@map("external_record_mappings")
 }

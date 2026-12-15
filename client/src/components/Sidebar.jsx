@@ -138,6 +138,7 @@ const Sidebar = ({ onClose }) => {
           </NavGroup>
 
           <NavGroup id="reports" icon={FiPieChart} label={t('navigation.reportsAndAnalytics', 'Reports & Analytics')}>
+            <SubNavItem to="/intelligence" label={t('navigation.intelligenceHub', 'Forecasting, Pricing & ERP')} />
             <SubNavItem to="/break-even" label={t('navigation.breakEven', 'Break-Even Analysis')} />
             <SubNavItem to="/reports/product-cost" label={t('navigation.productCostReport', 'Product Cost Report')} />
             <SubNavItem to="/reports/material-impact" label={t('navigation.materialImpactReport', 'Material Impact Report')} />

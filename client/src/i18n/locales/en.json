@@ -307,5 +307,13 @@
   },
   "breakEven": {
     "title": "Break-Even & Commercial Intelligence"
+  },
+  "intelligenceHub": {
+    "title": "Intelligent Pricing, Forecasting & ERP Hub",
+    "subtitle": "Explainable pricing recommendations, backtested material/demand forecasts, BI insights & neutral ERP exchange",
+    "tabPricing": "Pricing Recommendations",
+    "tabForecast": "Cost & Demand Forecasting",
+    "tabBi": "Business Intelligence",
+    "tabErp": "ERP Integrations"
   }
 }

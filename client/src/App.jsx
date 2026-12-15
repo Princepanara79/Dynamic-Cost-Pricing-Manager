@@ -27,6 +27,7 @@ const CommercialControl = lazy(() => import('./pages/CommercialControl'));
 const Quotations = lazy(() => import('./pages/Quotations'));
 const Operations = lazy(() => import('./pages/Operations'));
 const BreakEven = lazy(() => import('./pages/BreakEven'));
+const IntelligenceHub = lazy(() => import('./pages/IntelligenceHub'));
 
 const PageFallback = () => (
   <div className="flex items-center justify-center min-h-[240px]">
@@ -100,6 +101,7 @@ function App() {
             <Route path="quotations" element={<Quotations />} />
             <Route path="operations" element={<Operations />} />
             <Route path="break-even" element={<BreakEven />} />
+            <Route path="intelligence" element={<IntelligenceHub />} />
 
             {/* Fallback */}
             <Route path="*" element={<Navigate to="/" replace />} />
